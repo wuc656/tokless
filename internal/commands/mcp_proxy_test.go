@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
 func TestMcpChildEnvPassThrough(t *testing.T) {
@@ -113,8 +115,8 @@ func TestIsNodeShebangScript(t *testing.T) {
 			if err := os.WriteFile(f, []byte(tt.content), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := isNodeShebangScript(f); got != tt.want {
-				t.Fatalf("isNodeShebangScript(%q) = %v, want %v", tt.content, got, tt.want)
+			if got := util.IsNodeShebangScript(f); got != tt.want {
+				t.Fatalf("IsNodeShebangScript(%q) = %v, want %v", tt.content, got, tt.want)
 			}
 		})
 	}
@@ -935,5 +937,43 @@ func TestContextModeProxyBatchNotShadowedByBatchExecute(t *testing.T) {
 	out := string(filterMcpToolsResponse([]byte(raw), allowed))
 	if strings.Contains(out, "ctx_batch_execute") || !strings.Contains(out, `"name":"ctx_batch"`) {
 		t.Fatalf("unexpected filter result: %s", out)
+	}
+}
+
+func TestResolveMcpCommandFallsBackToBun(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "codegraph")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	orig := util.BunFallback
+	util.BunFallback = func() string { return "/fake/bun" }
+	defer func() { util.BunFallback = orig }()
+
+	exe, args := resolveMcpCommand(script, []string{script, "serve", "--mcp"})
+	if exe != "/fake/bun" || !reflect.DeepEqual(args, []string{script, "serve", "--mcp"}) {
+		t.Fatalf("resolveMcpCommand = %q %v, want /fake/bun [%s serve --mcp]", exe, args, script)
+	}
+}
+
+func TestResolveMcpCommandPrefersBunOverBrokenNode(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "codegraph")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// an unhealthy node on PATH, like the oven/bun image's node -> bun symlink
+	if err := os.WriteFile(filepath.Join(dir, "node"), []byte("#!/bin/sh\nexit 126\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	orig := util.BunFallback
+	util.BunFallback = func() string { return "/fake/bun" }
+	defer func() { util.BunFallback = orig }()
+
+	exe, _ := resolveMcpCommand(script, []string{script, "serve", "--mcp"})
+	if exe != "/fake/bun" {
+		t.Fatalf("resolveMcpCommand = %q, want /fake/bun", exe)
 	}
 }

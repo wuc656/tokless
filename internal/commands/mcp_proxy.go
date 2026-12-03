@@ -699,7 +699,10 @@ func mcpChildEnv(env []string) []string {
 // --- non-antigravity pass-through ---
 
 func resolveMcpCommand(path string, argv []string) (string, []string) {
-	if isNodeShebangScript(path) {
+	if util.IsNodeShebangScript(path) {
+		if bun := util.BunFallback(); bun != "" {
+			return bun, append([]string{path}, argv[1:]...)
+		}
 		if nodePath, err := exec.LookPath("node"); err == nil {
 			return nodePath, append([]string{path}, argv[1:]...)
 		}
@@ -782,20 +785,6 @@ func normalizedCmdBatchArgs(command string, args []string, windows bool) []strin
 		out[1] = strings.ReplaceAll(out[1], "/", "\\")
 	}
 	return out
-}
-
-func isNodeShebangScript(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	buf := make([]byte, 32)
-	n, _ := f.Read(buf)
-	prefix := string(buf[:n])
-	return strings.HasPrefix(prefix, "#!/usr/bin/env node") ||
-		strings.HasPrefix(prefix, "#!/usr/bin/env -S node") ||
-		strings.HasPrefix(prefix, "#!/usr/bin/node")
 }
 
 func waitExit(cmd *exec.Cmd) int {

@@ -19,11 +19,13 @@ import (
 
 type savingsData struct {
 	Lifetime struct {
-		TokensSaved  int64   `json:"tokens_saved"`
-		TokensBefore int64   `json:"tokens_before"`
-		CostUSD      float64 `json:"cost_usd"`
-		Calls        int64   `json:"calls"`
-		Percent      float64 `json:"savings_percent"`
+		TokensSaved        int64   `json:"tokens_saved"`
+		TokensBefore       int64   `json:"tokens_before"`
+		CostUSD            float64 `json:"cost_usd"`
+		Calls              int64   `json:"calls"`
+		Percent            float64 `json:"savings_percent"`
+		NewInputTokens     int64   `json:"new_input_tokens"`
+		NewInputSavingsPct float64 `json:"new_input_savings_percent"`
 	} `json:"lifetime"`
 	Windows map[string]struct {
 		TokensSaved int64   `json:"tokens_saved"`
@@ -32,12 +34,14 @@ type savingsData struct {
 		Percent     float64 `json:"savings_percent"`
 	} `json:"windows"`
 	Models []struct {
-		Model        string  `json:"model"`
-		TokensSaved  int64   `json:"tokens_saved"`
-		TokensBefore int64   `json:"tokens_before"`
-		CostUSD      float64 `json:"cost_usd"`
-		Calls        int64   `json:"calls"`
-		Percent      float64 `json:"savings_percent"`
+		Model              string  `json:"model"`
+		TokensSaved        int64   `json:"tokens_saved"`
+		TokensBefore       int64   `json:"tokens_before"`
+		CostUSD            float64 `json:"cost_usd"`
+		Calls              int64   `json:"calls"`
+		Percent            float64 `json:"savings_percent"`
+		NewInputTokens     int64   `json:"new_input_tokens"`
+		NewInputSavingsPct float64 `json:"new_input_savings_percent"`
 	} `json:"by_model"`
 	Clients []struct {
 		Client       string  `json:"client"`
@@ -454,7 +458,11 @@ func headroomStatsRows(savingsRaw, perfRaw string) []string {
 	if err != nil {
 		return []string{util.C.Dim("unavailable")}
 	}
-	rows := []string{fmt.Sprintf("lifetime: %s saved, %s, %s calls, %.1f%%", humanCount(data.Lifetime.TokensSaved), humanUSD(data.Lifetime.CostUSD), humanCount(data.Lifetime.Calls), data.Lifetime.Percent)}
+	lifetimeRow := fmt.Sprintf("lifetime: %s saved, %s, %s calls, %.1f%%", humanCount(data.Lifetime.TokensSaved), humanUSD(data.Lifetime.CostUSD), humanCount(data.Lifetime.Calls), data.Lifetime.Percent)
+	if data.Lifetime.NewInputSavingsPct > 0 && data.Lifetime.NewInputSavingsPct != data.Lifetime.Percent {
+		lifetimeRow += fmt.Sprintf(" (new-input %.1f%%)", data.Lifetime.NewInputSavingsPct)
+	}
+	rows := []string{lifetimeRow}
 	for _, window := range []struct{ key, label string }{{"today", "today"}, {"last_7_days", "7d"}, {"last_30_days", "30d"}} {
 		if w, ok := data.Windows[window.key]; ok {
 			rows = append(rows, fmt.Sprintf("%s: %s saved, %s, %s calls", window.label, humanCount(w.TokensSaved), humanUSD(w.CostUSD), humanCount(w.Calls)))
@@ -469,7 +477,17 @@ func headroomStatsRows(savingsRaw, perfRaw string) []string {
 			if saved == 0 {
 				saved = perf.TotalTokensSaved
 			}
-			rows = append(rows, fmt.Sprintf("perf: %s requests, cache hit %.1f%%, %s tokens saved (%s tool saved)", humanCount(requests), perf.CacheHit, humanCount(saved), humanCount(perf.ToolSaved)))
+			reqLabel := humanCount(requests)
+			var ptReqs int64
+			for _, m := range perf.Models {
+				if strings.HasPrefix(strings.ToLower(m.Model), "passthrough:") {
+					ptReqs += m.Requests
+				}
+			}
+			if ptReqs > 0 {
+				reqLabel += fmt.Sprintf(" (excl. %s passthrough)", humanCount(ptReqs))
+			}
+			rows = append(rows, fmt.Sprintf("perf: %s requests, cache hit %.1f%%, %s tokens saved (%s tool saved)", reqLabel, perf.CacheHit, humanCount(saved), humanCount(perf.ToolSaved)))
 			if len(perf.Transforms) > 0 {
 				rows = append(rows, fmt.Sprintf("transform %s: %s uses", perf.Transforms[0].Transform, humanCount(perf.Transforms[0].Uses)))
 			}
@@ -477,6 +495,48 @@ func headroomStatsRows(savingsRaw, perfRaw string) []string {
 	}
 	rows = append(rows, "per-port stats unavailable: headroom has no port dimension")
 	return rows
+}
+
+func headroomTopModelsSummary(data savingsData) string {
+	type item struct {
+		model      string
+		saved      int64
+		pct        float64
+		newInputPc float64
+	}
+	var items []item
+	for _, m := range data.Models {
+		if m.TokensSaved <= 0 || m.Model == "" || strings.HasPrefix(strings.ToLower(m.Model), "passthrough:") {
+			continue
+		}
+		items = append(items, item{
+			model:      m.Model,
+			saved:      m.TokensSaved,
+			pct:        m.Percent,
+			newInputPc: m.NewInputSavingsPct,
+		})
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].saved != items[j].saved {
+			return items[i].saved > items[j].saved
+		}
+		return items[i].model < items[j].model
+	})
+	if len(items) > 3 {
+		items = items[:3]
+	}
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.newInputPc > it.pct {
+			parts = append(parts, fmt.Sprintf("%s %s (%.1f%% / new-input %.1f%%)", it.model, humanCount(it.saved), it.pct, it.newInputPc))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %s (%.1f%%)", it.model, humanCount(it.saved), it.pct))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func headroomStatsSummary() []string {

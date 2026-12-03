@@ -977,3 +977,38 @@ func TestResolveMcpCommandPrefersBunOverBrokenNode(t *testing.T) {
 		t.Fatalf("resolveMcpCommand = %q, want /fake/bun", exe)
 	}
 }
+
+func TestCodegraphBoundedMcpStripsInstructionsAndCompactsSchema(t *testing.T) {
+	instructions := mcpInitializeInstructions("codegraph")
+	if instructions == nil || instructions() != "" {
+		t.Fatalf("codegraph instructions func should return empty string")
+	}
+
+	ids := &mcpRequestIDs{initIDs: map[string]bool{"string:init-cg": true}}
+	initResp := `{"jsonrpc":"2.0","id":"init-cg","result":{"protocolVersion":"2024-11-05","instructions":"` + strings.Repeat("A", 500) + `"}}` + "\n"
+	var out bytes.Buffer
+	if err := scanMcpOutput(strings.NewReader(initResp), &out, ids, codegraphTools, instructions); err != nil {
+		t.Fatalf("scanMcpOutput: %v", err)
+	}
+	if strings.Contains(out.String(), "AAAA") {
+		t.Fatalf("upstream instructions leaked: %s", out.String())
+	}
+
+	longDesc := strings.Repeat("Explore the codebase in detail. ", 10)
+	longQuery := strings.Repeat("Symbol names or question. ", 8)
+	toolsResp := `{"jsonrpc":"2.0","id":2,"result":{"tools":[` +
+		`{"name":"codegraph_explore","description":"` + longDesc + `","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"` + longQuery + `"}},"required":["query"]},"_meta":{"anthropic/alwaysLoad":true}},` +
+		`{"name":"codegraph_status","description":"Index health check"}` +
+		`]}}`
+	filtered := filterMcpToolsResponse([]byte(toolsResp), codegraphTools)
+	s := string(filtered)
+	if strings.Contains(s, "codegraph_status") {
+		t.Fatalf("codegraph_status should be filtered out: %s", s)
+	}
+	if !strings.Contains(s, "codegraph_explore") || !strings.Contains(s, `"required":["query"]`) || !strings.Contains(s, `"anthropic/alwaysLoad":true`) {
+		t.Fatalf("codegraph_explore metadata lost: %s", s)
+	}
+	if strings.Contains(s, longDesc) || strings.Contains(s, longQuery) {
+		t.Fatalf("verbose descriptions were not compacted: %s", s)
+	}
+}

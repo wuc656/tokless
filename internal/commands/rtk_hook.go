@@ -106,7 +106,7 @@ func RunRtkHookCursor() int {
 	}
 	updated := cloneMap(req.ToolInput)
 	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		updated["command"] = newCmd
+		updated["command"] = qualifyRtkForShell(newCmd, false)
 	}
 	resp := map[string]any{"permission": "allow", "updated_input": updated}
 	if out, err := json.Marshal(resp); err == nil {
@@ -115,7 +115,11 @@ func RunRtkHookCursor() int {
 	return 0
 }
 
-var rtkRewriteDirect = runRtkRewriteBinary
+var (
+	rtkRewriteDirect = runRtkRewriteBinary
+	rtkWhich         = util.Which
+	rtkResolveBin    = util.ResolveRtkBin
+)
 
 func runRtkRewriteBinary(cmdLine string) (string, bool) {
 	rtkPath := util.ResolveRtkBin()
@@ -152,6 +156,125 @@ func rtkRewrite(cmdLine string) (string, bool) {
 		return newCmd, true
 	}
 	return rtkRewriteCmdWrapper(cmdLine)
+}
+
+func qualifyRtkForShell(cmdLine string, powershell bool) string {
+	if cmdLine == "" || rtkWhich("rtk") != "" {
+		return cmdLine
+	}
+	bin := rtkResolveBin()
+	if bin == "" {
+		return cmdLine
+	}
+	invoker := rtkShellInvoker(bin, powershell)
+
+	// Handle single-command pwsh/powershell -Command "..." or '...' wrappers.
+	if qualified, ok := qualifyPowerShellWrapper(cmdLine, bin); ok {
+		return qualified
+	}
+
+	var out strings.Builder
+	segStart := 0
+	inSingle, inDouble := false, false
+	flushSeg := func(end int) {
+		seg := cmdLine[segStart:end]
+		out.WriteString(qualifyRtkSegment(seg, invoker))
+	}
+	for i := 0; i < len(cmdLine); i++ {
+		c := cmdLine[i]
+		switch {
+		case c == '\\' && !inSingle:
+			if i+1 < len(cmdLine) {
+				i++
+			}
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case !inSingle && !inDouble && c == '&' && i+1 < len(cmdLine) && cmdLine[i+1] == '&':
+			flushSeg(i)
+			out.WriteString("&&")
+			i++
+			segStart = i + 1
+		case !inSingle && !inDouble && c == '|' && i+1 < len(cmdLine) && cmdLine[i+1] == '|':
+			flushSeg(i)
+			out.WriteString("||")
+			i++
+			segStart = i + 1
+		case !inSingle && !inDouble && c == ';':
+			flushSeg(i)
+			out.WriteByte(';')
+			segStart = i + 1
+		}
+	}
+	flushSeg(len(cmdLine))
+	return out.String()
+}
+
+func rtkShellInvoker(bin string, powershell bool) string {
+	if powershell {
+		return "& '" + strings.ReplaceAll(bin, "'", "''") + "'"
+	}
+	if util.IsWin {
+		return `"` + bin + `"`
+	}
+	if strings.ContainsAny(bin, " \t'\"\\$&;|<>()*?[]{}!~`") {
+		return "'" + strings.ReplaceAll(bin, "'", `'\''`) + "'"
+	}
+	return bin
+}
+
+func qualifyRtkSegment(seg, invoker string) string {
+	leadLen := 0
+	for leadLen < len(seg) && (seg[leadLen] == ' ' || seg[leadLen] == '\t') {
+		leadLen++
+	}
+	rest := seg[leadLen:]
+	if strings.HasPrefix(rest, "rtk ") || strings.HasPrefix(rest, "rtk\t") {
+		return seg[:leadLen] + invoker + rest[3:]
+	}
+	return seg
+}
+
+func qualifyPowerShellWrapper(cmdLine, bin string) (string, bool) {
+	trimmed := strings.TrimSpace(cmdLine)
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "pwsh") && !strings.HasPrefix(lower, "powershell") {
+		return "", false
+	}
+	idx := strings.Index(lower, "-command")
+	if idx < 0 {
+		idx = strings.Index(lower, "-c ")
+		if idx < 0 {
+			return "", false
+		}
+	}
+	qStart := strings.IndexAny(trimmed[idx:], `"'`)
+	if qStart < 0 {
+		return "", false
+	}
+	qPos := idx + qStart
+	quote := trimmed[qPos]
+	if len(trimmed)-qPos < 2 || trimmed[len(trimmed)-1] != quote {
+		return "", false
+	}
+	inner := trimmed[qPos+1 : len(trimmed)-1]
+	if !strings.HasPrefix(strings.TrimLeft(inner, " \t"), "rtk ") && !strings.HasPrefix(strings.TrimLeft(inner, " \t"), "rtk\t") {
+		return "", false
+	}
+	var innerInvoker string
+	if quote == '"' {
+		if strings.ContainsRune(bin, '"') {
+			return "", false
+		}
+		innerInvoker = "& '" + strings.ReplaceAll(bin, "'", "''") + "'"
+	} else {
+		if strings.ContainsRune(bin, '\'') {
+			return "", false
+		}
+		innerInvoker = `& "` + bin + `"`
+	}
+	return trimmed[:qPos+1] + qualifyRtkSegment(inner, innerInvoker) + string(quote), true
 }
 
 // rtkRewriteCmdWrapper unwraps single-command `cmd /c "..."` / `cmd.exe /d /s /c "..."`
@@ -357,7 +480,7 @@ func RunRtkHook() int {
 
 	finalCmd := cmdLine
 	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		finalCmd = newCmd
+		finalCmd = qualifyRtkForShell(newCmd, util.IsWin)
 	}
 	if finalCmd == cmdLine && !commandUsesRtk(cmdLine) {
 		return 0
@@ -403,7 +526,7 @@ func RunRtkHookCodex() int {
 	}
 	updated := cloneMap(req.ToolInput)
 	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		updated["command"] = newCmd
+		updated["command"] = qualifyRtkForShell(newCmd, false)
 	}
 
 	type hookOut struct {
@@ -465,7 +588,7 @@ func RunRtkHookDroid() int {
 
 	updated := cloneMap(toolInput)
 	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		updated[cmdKey] = newCmd
+		updated[cmdKey] = qualifyRtkForShell(newCmd, cmdKey == "CommandLine" && util.IsWin)
 	}
 
 	type hookOut struct {
@@ -549,7 +672,7 @@ func RunRtkHookCopilot() int {
 		}
 		effective := cmdLine
 		if changed {
-			effective = newCmd
+			effective = qualifyRtkForShell(newCmd, strings.EqualFold(toolName, "powershell"))
 			copilotRtkTrace(effective)
 		} else if commandUsesRtk(effective) {
 			copilotRtkTrace(effective)
@@ -648,7 +771,7 @@ func RunRtkHookCline() int {
 		return 0
 	}
 	updated := cloneMap(toolInput)
-	updated["command"] = newCmd
+	updated["command"] = qualifyRtkForShell(newCmd, false)
 	if out, err := json.Marshal(map[string]any{"overrideInput": updated}); err == nil {
 		fmt.Println(string(out))
 	}
@@ -660,7 +783,7 @@ func clineRewriteCommands(toolInput map[string]any) (any, bool) {
 	case string:
 		newCmd, didChange, approve := copilotRtkDecide(commands)
 		if approve && didChange && newCmd != "" && newCmd != commands {
-			return newCmd, true
+			return qualifyRtkForShell(newCmd, false), true
 		}
 		return nil, false
 	case []any:
@@ -674,7 +797,7 @@ func clineRewriteCommands(toolInput map[string]any) (any, bool) {
 			}
 			newCmd, didChange, approve := copilotRtkDecide(cmdLine)
 			if approve && didChange && newCmd != "" && newCmd != cmdLine {
-				updated[i] = newCmd
+				updated[i] = qualifyRtkForShell(newCmd, false)
 				changed = true
 			}
 		}
@@ -759,7 +882,7 @@ func RunRtkHookGrok() int {
 
 	newCmd := cmdLine
 	if v, changed := rtkRewrite(cmdLine); changed {
-		newCmd = v
+		newCmd = qualifyRtkForShell(v, false)
 	}
 	if newCmd == cmdLine {
 		return 0

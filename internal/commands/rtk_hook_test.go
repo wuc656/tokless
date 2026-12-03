@@ -1451,6 +1451,61 @@ func TestRtkRewritePowerShellWrapper(t *testing.T) {
 	}
 }
 
+func TestQualifyRtkForShellWhenOffPath(t *testing.T) {
+	origWhich, origResolve := rtkWhich, rtkResolveBin
+	t.Cleanup(func() { rtkWhich, rtkResolveBin = origWhich, origResolve })
+
+	rtkWhich = func(string) string { return "" }
+	rtkResolveBin = func() string { return `C:\Users\Test User\.local\bin\rtk.exe` }
+
+	got := qualifyRtkForShell("rtk git status && rtk go test ./... ; Remove-Item foo", true)
+	want := `& 'C:\Users\Test User\.local\bin\rtk.exe' git status && & 'C:\Users\Test User\.local\bin\rtk.exe' go test ./... ; Remove-Item foo`
+	if got != want {
+		t.Fatalf("powershell qualify = %q, want %q", got, want)
+	}
+
+	gotWrap := qualifyRtkForShell(`pwsh -NoProfile -Command "rtk git status"`, true)
+	wantWrap := `pwsh -NoProfile -Command "& 'C:\Users\Test User\.local\bin\rtk.exe' git status"`
+	if gotWrap != wantWrap {
+		t.Fatalf("pwsh wrapper qualify = %q, want %q", gotWrap, wantWrap)
+	}
+
+	rtkResolveBin = func() string { return "/home/u/.local/bin/rtk" }
+	if !util.IsWin {
+		gotPosix := qualifyRtkForShell("rtk git status && echo hi", false)
+		wantPosix := "/home/u/.local/bin/rtk git status && echo hi"
+		if gotPosix != wantPosix {
+			t.Fatalf("posix qualify = %q, want %q", gotPosix, wantPosix)
+		}
+	}
+
+	rtkWhich = func(string) string { return "/usr/local/bin/rtk" }
+	if unchanged := qualifyRtkForShell("rtk git status", true); unchanged != "rtk git status" {
+		t.Fatalf("expected no-op when rtk on PATH, got %q", unchanged)
+	}
+}
+
+func TestRunRtkHookAgyQualifiesWhenRtkOffPath(t *testing.T) {
+	origDirect, origWhich, origResolve := rtkRewriteDirect, rtkWhich, rtkResolveBin
+	t.Cleanup(func() { rtkRewriteDirect, rtkWhich, rtkResolveBin = origDirect, origWhich, origResolve })
+
+	rtkRewriteDirect = func(cmdLine string) (string, bool) { return "rtk " + cmdLine, true }
+	rtkWhich = func(string) string { return "" }
+	rtkResolveBin = func() string { return `C:\Users\u\.local\bin\rtk.exe` }
+
+	out := runRtkHookInput(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`, RunRtkHook)
+	var resp struct {
+		Overwrite map[string]any `json:"overwrite"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("json: %v out=%q", err, out)
+	}
+	cmd, _ := resp.Overwrite["CommandLine"].(string)
+	if !strings.Contains(cmd, `C:\Users\u\.local\bin\rtk.exe`) {
+		t.Fatalf("expected qualified rtk path, got %q", cmd)
+	}
+}
+
 func TestRtkRewriteCmdWrapper(t *testing.T) {
 	orig := rtkRewriteDirect
 	rtkRewriteDirect = func(cmdLine string) (string, bool) {

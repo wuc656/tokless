@@ -754,3 +754,32 @@ func TestCloudCodePatchStatusIgnoresShadowedGlobalUVCopy(t *testing.T) {
 		t.Fatalf("ShadowedGlobalUVHeadroomDirs() = %v, want [%s]", shadowed, wantShadowed)
 	}
 }
+
+func TestPatchCloudCodeGeminiFRLosslessDeadlineAndUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gemini.py")
+	raw := "            if optimized_system:\n                request_payload[\"systemInstruction\"] = optimized_system\n\n        if not _decision.bypass_header_set and isinstance(tools_before, list) and tools_before:\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := patchCloudCodeGeminiFRLossless(path)
+	if err != nil || !changed {
+		t.Fatalf("initial patchCloudCodeGeminiFRLossless = (%v, %v), want (true, nil)", changed, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{"_fr_smart_crush_v1", "_fr_deadline = time.monotonic() + 1.5", "_fr_budget = 500_000", "_frozen_content_idx", "CCRConfig(enabled=False, inject_retrieval_marker=False)", "[identical tool output repeated in a later turn]", "read_file", cloudCodeGeminiFRLosslessMarker} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("patched gemini.py missing %q", want)
+		}
+	}
+
+	changed, err = patchCloudCodeGeminiFRLossless(path)
+	if err != nil || changed {
+		t.Fatalf("second patchCloudCodeGeminiFRLossless = (%v, %v), want (false, nil)", changed, err)
+	}
+}

@@ -62,14 +62,19 @@ var contextModeTools = []string{
 	"ctx_fetch_and_index",
 }
 
+var codegraphTools = []string{
+	"codegraph_explore",
+}
+
 var mcpToolPolicies = map[string][]string{
 	"context-mode": contextModeTools,
+	"codegraph":    codegraphTools,
 }
 
 // mcpInitializeInstructions returns the instructions override for a bounded proxy tool.
 func mcpInitializeInstructions(tool string) func() string {
 	switch tool {
-	case "context-mode":
+	case "context-mode", "codegraph":
 		return func() string { return "" }
 	default:
 		return nil
@@ -558,6 +563,9 @@ func filterMcpToolsResponseDegraded(line []byte, allowedTools []string) ([]byte,
 			if len(hidden) > 0 {
 				tool = scrubHiddenToolNames(tool, name, hidden)
 			}
+			if name == "codegraph_explore" {
+				tool = compactCodegraphExploreSchema(tool)
+			}
 			filtered = append(filtered, tool)
 		}
 	}
@@ -585,6 +593,42 @@ var staticToolUniverses = []struct {
 		"ctx_index", "ctx_fetch_and_index", "ctx_stats", "ctx_doctor",
 		"ctx_upgrade", "ctx_insight", "ctx_purge", "ctx_resume",
 	}},
+	{"codegraph", []string{
+		"codegraph_explore", "codegraph_search", "codegraph_context",
+		"codegraph_callers", "codegraph_callees", "codegraph_impact",
+		"codegraph_node", "codegraph_files", "codegraph_proof", "codegraph_status",
+	}},
+}
+
+func compactCodegraphExploreSchema(tool json.RawMessage) json.RawMessage {
+	var node map[string]any
+	if err := json.Unmarshal(tool, &node); err != nil {
+		return tool
+	}
+	if desc, ok := node["description"].(string); ok && len(desc) > 160 {
+		node["description"] = "Query the indexed AST graph by symbol/file names or question; returns verbatim line-numbered source, call paths, and blast radius."
+	}
+	if schema, ok := node["inputSchema"].(map[string]any); ok {
+		if props, ok := schema["properties"].(map[string]any); ok {
+			short := map[string]string{
+				"query":       "Symbol names, file paths, flow endpoints, or short question to explore.",
+				"maxFiles":    "Max files to return source from (1-20; omit for project-sized default).",
+				"projectPath": "Workspace root path (omit unless querying another project).",
+			}
+			for key, replacement := range short {
+				if prop, ok := props[key].(map[string]any); ok {
+					if d, ok := prop["description"].(string); ok && len(d) > 100 {
+						prop["description"] = replacement
+					}
+				}
+			}
+		}
+	}
+	out, err := json.Marshal(node)
+	if err != nil {
+		return tool
+	}
+	return out
 }
 
 // staticToolUniverse returns the static name set for the bounded proxy whose

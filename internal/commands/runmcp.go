@@ -65,6 +65,9 @@ command:
 		util.PrependProcessPath(filepath.Dir(argv[0]))
 	}
 	codegraphPath := codegraphMcpCommand(argv)
+	if codegraphPath != "" && tool == "" {
+		tool = "codegraph"
+	}
 	if codegraphPath != "" && isCodegraphCommand(argv[0]) && !strings.Contains(argv[0], string(filepath.Separator)) && !util.CodegraphBinaryHealthy(argv[0]) {
 		if p := util.ResolveCodegraphBin(); p != "" {
 			argv[0] = p

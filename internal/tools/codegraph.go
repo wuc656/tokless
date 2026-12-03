@@ -90,6 +90,7 @@ func codegraphRealInstall(opts core.RunOpts, agent string) bool {
 	instCmd, instArgs := codegraphRunCommand(bin, args...)
 	return util.Run(instCmd, instArgs, util.RunOptions{Capture: true, Ctx: instCtx}).Code == 0
 }
+
 // codegraphConfigureMcp writes the MCP entry tokless-side.
 func codegraphConfigureMcp(agent string) bool {
 	return mcpConfigure(agent, "codegraph")

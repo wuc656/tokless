@@ -565,6 +565,8 @@ func filterMcpToolsResponseDegraded(line []byte, allowedTools []string) ([]byte,
 			}
 			if name == "codegraph_explore" {
 				tool = compactCodegraphExploreSchema(tool)
+			} else {
+				tool = compactContextModeSchema(name, tool)
 			}
 			filtered = append(filtered, tool)
 		}
@@ -624,6 +626,33 @@ func compactCodegraphExploreSchema(tool json.RawMessage) json.RawMessage {
 			}
 		}
 	}
+	out, err := json.Marshal(node)
+	if err != nil {
+		return tool
+	}
+	return out
+}
+
+func compactContextModeSchema(name string, tool json.RawMessage) json.RawMessage {
+	short := map[string]string{
+		"ctx_execute": "Run shell/script code in a sandbox; only stdout/stderr enters context. Use file param to filter large files.",
+		"ctx_batch":   "Run multiple independent read-only shell commands and search queries in one call.",
+		"ctx_index":   "Index text, files, or URLs into the local FTS knowledge base for ctx_search.",
+		"ctx_search":  "Search previously indexed sources in the local FTS knowledge base.",
+	}
+	replacement, ok := short[name]
+	if !ok {
+		return tool
+	}
+	var node map[string]any
+	if err := json.Unmarshal(tool, &node); err != nil {
+		return tool
+	}
+	desc, ok := node["description"].(string)
+	if !ok || len(desc) <= 200 {
+		return tool
+	}
+	node["description"] = replacement
 	out, err := json.Marshal(node)
 	if err != nil {
 		return tool

@@ -1012,3 +1012,18 @@ func TestCodegraphBoundedMcpStripsInstructionsAndCompactsSchema(t *testing.T) {
 		t.Fatalf("verbose descriptions were not compacted: %s", s)
 	}
 }
+
+func TestContextModeBoundedMcpCompactsLongDescriptions(t *testing.T) {
+	longDesc := strings.Repeat("Execute code in a sandboxed environment. ", 8)
+	toolsResp := `{"jsonrpc":"2.0","id":3,"result":{"tools":[` +
+		`{"name":"ctx_execute","description":"` + longDesc + `","inputSchema":{"type":"object","properties":{"code":{"type":"string"}}}},` +
+		`{"name":"ctx_search","description":"Short description."}` +
+		`]}}`
+	filtered := string(filterMcpToolsResponse([]byte(toolsResp), contextModeTools))
+	if strings.Contains(filtered, longDesc) {
+		t.Fatalf("long ctx_execute description was not compacted: %s", filtered)
+	}
+	if !strings.Contains(filtered, "Short description.") {
+		t.Fatalf("short ctx_search description should remain intact: %s", filtered)
+	}
+}

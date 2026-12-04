@@ -1506,6 +1506,50 @@ func TestRunRtkHookAgyQualifiesWhenRtkOffPath(t *testing.T) {
 	}
 }
 
+func TestRtkRewriteStripsWindowsExeSuffix(t *testing.T) {
+	orig := rtkRewriteDirect
+	rtkRewriteDirect = func(cmdLine string) (string, bool) {
+		if strings.Contains(cmdLine, ".exe") || strings.Contains(cmdLine, ".EXE") {
+			return "", false
+		}
+		return "rtk " + cmdLine, true
+	}
+	t.Cleanup(func() { rtkRewriteDirect = orig })
+
+	got, changed := rtkRewrite("git.exe status && go.exe test ./...")
+	if !changed || got != "rtk git status && go.exe test ./..." && got != "rtk git status && go test ./..." {
+		t.Fatalf("rtkRewrite(.exe) = (%q, %v)", got, changed)
+	}
+	if _, changedPath := rtkRewrite(`C:\foo\git.exe status`); changedPath {
+		t.Fatalf("path-qualified .exe must not be stripped")
+	}
+}
+
+func TestRunRtkHookCodexPowerShellOffPath(t *testing.T) {
+	if !util.IsWin {
+		t.Skip("windows-only")
+	}
+	origDirect, origWhich, origResolve := rtkRewriteDirect, rtkWhich, rtkResolveBin
+	t.Cleanup(func() { rtkRewriteDirect, rtkWhich, rtkResolveBin = origDirect, origWhich, origResolve })
+
+	rtkRewriteDirect = func(cmdLine string) (string, bool) { return "rtk " + cmdLine, true }
+	rtkWhich = func(string) string { return "" }
+	rtkResolveBin = func() string { return `C:\Users\u\.local\bin\rtk.exe` }
+
+	out := runRtkHookInput(t, `{"tool_name":"bash","tool_input":{"command":"git status; echo ok"}}`, RunRtkHookCodex)
+	var resp struct {
+		HookSpecificOutput struct {
+			UpdatedInput map[string]any `json:"updatedInput"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("json: %v out=%q", err, out)
+	}
+	if cmd, _ := resp.HookSpecificOutput.UpdatedInput["command"].(string); !strings.Contains(cmd, `& 'C:\Users\u\.local\bin\rtk.exe' git status; echo ok`) {
+		t.Fatalf("expected PowerShell & '...' invocation, got %q", cmd)
+	}
+}
+
 func TestRtkRewriteCmdWrapper(t *testing.T) {
 	orig := rtkRewriteDirect
 	rtkRewriteDirect = func(cmdLine string) (string, bool) {

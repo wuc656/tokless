@@ -106,7 +106,7 @@ func RunRtkHookCursor() int {
 	}
 	updated := cloneMap(req.ToolInput)
 	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		updated["command"] = qualifyRtkForShell(newCmd, false)
+		updated["command"] = qualifyRtkForShell(newCmd, isPowerShellToolOrCmd(req.ToolName, cmdLine))
 	}
 	resp := map[string]any{"permission": "allow", "updated_input": updated}
 	if out, err := json.Marshal(resp); err == nil {
@@ -152,10 +152,82 @@ func rtkRewrite(cmdLine string) (string, bool) {
 	if newCmd, changed := rtkRewriteDirect(cmdLine); changed {
 		return newCmd, true
 	}
+	if norm, ok := stripWindowsExeSuffix(cmdLine); ok {
+		if newCmd, changed := rtkRewriteDirect(norm); changed {
+			return newCmd, true
+		}
+	}
 	if newCmd, changed := rtkRewritePowerShellWrapper(cmdLine); changed {
 		return newCmd, true
 	}
 	return rtkRewriteCmdWrapper(cmdLine)
+}
+
+func isPowerShellToolOrCmd(toolName, cmdLine string) bool {
+	return util.IsWin && (strings.EqualFold(toolName, "powershell") || strings.EqualFold(toolName, "pwsh") || strings.Contains(cmdLine, ";"))
+}
+
+func stripWindowsExeSuffix(cmdLine string) (string, bool) {
+	if cmdLine == "" {
+		return "", false
+	}
+	var out strings.Builder
+	segStart := 0
+	inSingle, inDouble := false, false
+	changed := false
+	flushSeg := func(end int) {
+		seg := cmdLine[segStart:end]
+		leadLen := 0
+		for leadLen < len(seg) && (seg[leadLen] == ' ' || seg[leadLen] == '\t') {
+			leadLen++
+		}
+		rest := seg[leadLen:]
+		tokEnd := 0
+		for tokEnd < len(rest) && rest[tokEnd] != ' ' && rest[tokEnd] != '\t' {
+			tokEnd++
+		}
+		tok := rest[:tokEnd]
+		if len(tok) > 4 && strings.EqualFold(tok[len(tok)-4:], ".exe") && !strings.ContainsAny(tok, `/\'"`) {
+			out.WriteString(seg[:leadLen])
+			out.WriteString(tok[:len(tok)-4])
+			out.WriteString(rest[tokEnd:])
+			changed = true
+			return
+		}
+		out.WriteString(seg)
+	}
+	for i := 0; i < len(cmdLine); i++ {
+		c := cmdLine[i]
+		switch {
+		case c == '\\' && !inSingle:
+			if i+1 < len(cmdLine) {
+				i++
+			}
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case !inSingle && !inDouble && c == '&' && i+1 < len(cmdLine) && cmdLine[i+1] == '&':
+			flushSeg(i)
+			out.WriteString("&&")
+			i++
+			segStart = i + 1
+		case !inSingle && !inDouble && c == '|' && i+1 < len(cmdLine) && cmdLine[i+1] == '|':
+			flushSeg(i)
+			out.WriteString("||")
+			i++
+			segStart = i + 1
+		case !inSingle && !inDouble && c == ';':
+			flushSeg(i)
+			out.WriteByte(';')
+			segStart = i + 1
+		}
+	}
+	flushSeg(len(cmdLine))
+	if !changed {
+		return "", false
+	}
+	return out.String(), true
 }
 
 func qualifyRtkForShell(cmdLine string, powershell bool) string {
@@ -526,7 +598,7 @@ func RunRtkHookCodex() int {
 	}
 	updated := cloneMap(req.ToolInput)
 	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		updated["command"] = qualifyRtkForShell(newCmd, false)
+		updated["command"] = qualifyRtkForShell(newCmd, isPowerShellToolOrCmd(req.ToolName, cmdLine))
 	}
 
 	type hookOut struct {

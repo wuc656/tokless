@@ -8,7 +8,7 @@
 ## Terse Output
 
 - Compress user-facing prose only; keep normal reasoning, tool decisions, code, comments, commits, and docs unchanged.
-- Lead with the answer; omit pleasantries, filler, and tool-by-tool narration. Keep identifiers, paths, commands, errors, numbers, and negations exact in the user's language.
+- Lead with the result. Report relevant failures and evidence once; skip routine progress and tool transcripts. Keep identifiers, paths, commands, errors, numbers, and negations exact in the user's language.
 
 ## Minimal Diff
 
@@ -17,10 +17,10 @@
 
 ## Code Index (codegraph)
 
-- Prefer `codegraph_explore` first for architecture, call paths, callers, and blast radius when `.codegraph/` is indexed; read specific files directly whenever exact lines or edits are needed.
+- On indexed projects, use `codegraph_explore` with `maxFiles: 1` for one known symbol's implementation. Omit the limit for architecture, callers, call paths, or blast radius. Read known files directly for exact lines or edits.
 - Skip `codegraph_explore` for configs, docs, tiny repos, or when unavailable; if results spill, query the needed symbol or filter via `context-mode` instead of reading the whole spill file.
 
 ## Context Tools (context-mode)
 
 - Use host tools for edits, Git writes, small reads, and short commands (sandbox writes do not persist on host).
-- Use `ctx_execute` (`file` param for large files/logs), `ctx_batch` (multi-command + search), `ctx_index`, and `ctx_search` whenever raw output would flood context; print only the distilled answer. If unavailable, fall back to host tools with bounded output. Windows shell: `pwsh -NoProfile -Command` (or `powershell`).
+- For large output, group independent read-only commands and known queries in one `ctx_batch`. Use `ctx_execute` with `file` to filter a large file or log. Return matching evidence and errors. Use `ctx_search` for follow-ups on indexed results; use `ctx_index` for new sources. If unavailable, bound host output.

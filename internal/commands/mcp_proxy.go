@@ -612,7 +612,7 @@ func compactCodegraphExploreSchema(tool json.RawMessage) json.RawMessage {
 		if props, ok := schema["properties"].(map[string]any); ok {
 			short := map[string]string{
 				"query":       "Symbol names, file paths, flow endpoints, or short question to explore.",
-				"maxFiles":    "Max files to return source from (1-20; omit for project-sized default).",
+				"maxFiles":    "Source file limit (1-20). Use 1 for one symbol's implementation; omit for cross-file queries.",
 				"projectPath": "Workspace root path (omit unless querying another project).",
 			}
 			for key, replacement := range short {

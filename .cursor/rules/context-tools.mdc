@@ -5,4 +5,4 @@ alwaysApply: true
 ## Context Tools (context-mode)
 
 - Use host tools for edits, Git writes, small reads, and short commands (sandbox writes do not persist on host).
-- Use `ctx_execute` (`file` param for large files/logs), `ctx_batch` (multi-command + search), `ctx_index`, and `ctx_search` whenever raw output would flood context; print only the distilled answer. If unavailable, fall back to host tools with bounded output. Windows shell: `pwsh -NoProfile -Command` (or `powershell`).
+- For large output, group independent read-only commands and known queries in one `ctx_batch`. Use `ctx_execute` with `file` to filter a large file or log. Return matching evidence and errors. Use `ctx_search` for follow-ups on indexed results; use `ctx_index` for new sources. If unavailable, bound host output.

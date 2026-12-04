@@ -282,7 +282,7 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) && bytes.Contains(data, []byte("_fr_token_rank_v2")) {
+	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) && bytes.Contains(data, []byte("_fr_correlated_v3")) {
 		return false, nil
 	}
 
@@ -291,7 +291,7 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
         if _decision.should_compress and isinstance(contents, list):
             try:
                 # _fr_smart_crush_v1
-                # _fr_token_rank_v2
+                # _fr_correlated_v3
                 from headroom.transforms.lossless_compaction import compact_lossless
 
                 try:
@@ -486,9 +486,10 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
                             continue
                         _fr = _c_part.get("functionResponse")
                         if isinstance(_fr, dict) and _fr.get("response") is not None:
+                            _result_lossy = _allow_lossy and not (is_antigravity and (_fr.get("id") is not None or len(_c_parts) > 1))
                             _fr_name = str(_fr.get("name", ""))
                             _dup_elided = False
-                            if _allow_lossy:
+                            if _result_lossy:
                                 try:
                                     _ser = json.dumps(_fr["response"], sort_keys=True, default=str)
                                     _last = _fr_last_seen.get((_fr_name, _ser))
@@ -498,7 +499,7 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
                                 except Exception:
                                     pass
                             if not _dup_elided:
-                                _fr["response"] = _walk_fr(_fr["response"], _allow_lossy, _fr_name)
+                                _fr["response"] = _walk_fr(_fr["response"], _result_lossy, _fr_name)
                 if _fr_leaves > 0:
                     request_payload["contents"] = _target_contents
             except Exception:
@@ -682,7 +683,7 @@ func CloudCodePatchStatus() (applied, total int) {
 	}{
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "proxy", "handlers", "gemini.py"),
-			markers:  []string{cloudCodePatchMarker, cloudCodeGeminiRoutingMarker, cloudCodeGeminiNonStreamMarker, "_fr_token_rank_v2"},
+			markers:  []string{cloudCodePatchMarker, cloudCodeGeminiRoutingMarker, cloudCodeGeminiNonStreamMarker, "_fr_correlated_v3"},
 		},
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "providers", "route_specs.py"),

@@ -282,12 +282,232 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) && bytes.Contains(data, []byte("_fr_smart_crush_v1")) {
+	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) && bytes.Contains(data, []byte("_fr_token_rank_v2")) {
 		return false, nil
 	}
 
 	old := []byte("            if optimized_system:\n                request_payload[\"systemInstruction\"] = optimized_system\n\n        if not _decision.bypass_header_set and isinstance(tools_before, list) and tools_before:\n")
-	newBlock := []byte("        _fr_before = _fr_after = _fr_leaves = 0\n        if _decision.should_compress and isinstance(contents, list):\n            try:\n                # _fr_smart_crush_v1\n                from headroom.transforms.lossless_compaction import compact_lossless\n\n                try:\n                    from headroom._core import minify_json as _fr_minify_json\n                except Exception:\n                    _fr_minify_json = None\n                try:\n                    from headroom.config import CCRConfig as _FRCCRConfig\n                    from headroom.transforms.smart_crusher import smart_crush_tool_output as _fr_smart_crush\n                    _fr_no_ccr = _FRCCRConfig(enabled=False, inject_retrieval_marker=False)\n                except Exception:\n                    _fr_smart_crush = None\n                    _fr_no_ccr = None\n\n                _fr_budget = 500_000\n                _fr_deadline = time.monotonic() + 1.5\n                _fr_skip_lossy_tools = (\"read_file\", \"view_file\", \"read\", \"readfile\")\n\n                def _compact_fr_str(s: str, allow_lossy: bool = False, fr_name: str = \"\") -> str:\n                    if len(s) < 120 or len(s) > 100_000 or time.monotonic() > _fr_deadline:\n                        return s\n                    best = s\n                    stripped = s.lstrip()\n                    if _fr_minify_json is not None and stripped.startswith((\"{\", \"[\")):\n                        try:\n                            m = _fr_minify_json(s)\n                            if isinstance(m, str) and 0 < len(m) < len(best):\n                                best = m\n                        except Exception:\n                            pass\n                    for _kind in (\"search\", \"diff\", \"log\", \"text\"):\n                        if time.monotonic() > _fr_deadline:\n                            break\n                        c = compact_lossless(best, _kind)\n                        if isinstance(c, str) and 0 < len(c) < len(best):\n                            best = c\n                    if _fr_smart_crush is not None and len(best) >= 240 and stripped.startswith((\"{\", \"[\")) and time.monotonic() <= _fr_deadline:\n                        try:\n                            _crushed, _was_mod, _ = _fr_smart_crush(\n                                best,\n                                ccr_config=_fr_no_ccr,\n                                lossless_only=not (allow_lossy and len(best) >= 2000),\n                            )\n                            if _was_mod and isinstance(_crushed, str) and 0 < len(_crushed) < len(best):\n                                best = _crushed\n                        except Exception:\n                            pass\n                    if allow_lossy and len(best) > 16_000 and fr_name.lower() not in _fr_skip_lossy_tools:\n                        best = best[:6000] + f\"\\n...[truncated {len(best) - 10000} chars from older turn]...\\n\" + best[-4000:]\n                    return best\n\n                def _walk_fr(val: Any, allow_lossy: bool = False, fr_name: str = \"\") -> Any:\n                    nonlocal _fr_before, _fr_after, _fr_leaves, _fr_budget\n                    if _fr_budget <= 0 or time.monotonic() > _fr_deadline:\n                        return val\n                    if isinstance(val, dict):\n                        for _k, _v in val.items():\n                            if _fr_budget <= 0 or time.monotonic() > _fr_deadline:\n                                break\n                            val[_k] = _walk_fr(_v, allow_lossy, fr_name)\n                        return val\n                    if isinstance(val, list):\n                        for _i, _v in enumerate(val):\n                            if _fr_budget <= 0 or time.monotonic() > _fr_deadline:\n                                break\n                            val[_i] = _walk_fr(_v, allow_lossy, fr_name)\n                        return val\n                    if isinstance(val, str) and 120 <= len(val) <= 100_000:\n                        _fr_budget -= len(val)\n                        _cand = _compact_fr_str(val, allow_lossy, fr_name)\n                        if _cand != val and len(_cand) < len(val):\n                            _tb = tokenizer.count_text(val)\n                            _ta = tokenizer.count_text(_cand)\n                            if 0 < _ta < _tb:\n                                _fr_before += _tb\n                                _fr_after += _ta\n                                _fr_leaves += 1\n                                return _cand\n                    return val\n\n                def _elide_dup_fr(val: Any) -> Any:\n                    nonlocal _fr_before, _fr_after, _fr_leaves\n                    if isinstance(val, dict):\n                        for _k, _v in val.items():\n                            val[_k] = _elide_dup_fr(_v)\n                        return val\n                    if isinstance(val, list):\n                        for _i, _v in enumerate(val):\n                            val[_i] = _elide_dup_fr(_v)\n                        return val\n                    if isinstance(val, str) and len(val) >= 240:\n                        _rep = \"[identical tool output repeated in a later turn]\"\n                        _tb = tokenizer.count_text(val)\n                        _ta = tokenizer.count_text(_rep)\n                        if 0 < _ta < _tb:\n                            _fr_before += _tb\n                            _fr_after += _ta\n                            _fr_leaves += 1\n                            return _rep\n                    return val\n\n                _target_contents = request_payload.get(\"contents\")\n                if not isinstance(_target_contents, list):\n                    _target_contents = contents\n\n                _frozen_msg_need = max(0, gemini_frozen_count - (1 if optimization_system_instruction else 0))\n                _frozen_content_idx = 0\n                if _frozen_msg_need > 0:\n                    _seen_msgs = 0\n                    for _ci, _ce in enumerate(_target_contents):\n                        if isinstance(_ce, dict) and any(isinstance(_p.get(\"text\"), str) for _p in self._dict_parts(_ce)):\n                            _seen_msgs += 1\n                        if _seen_msgs >= _frozen_msg_need:\n                            _frozen_content_idx = _ci + 1\n                            break\n                    else:\n                        _frozen_content_idx = len(_target_contents)\n\n                _fr_last_seen: dict[tuple[str, str], tuple[int, int]] = {}\n                for _c_idx, _c_entry in enumerate(_target_contents):\n                    if not isinstance(_c_entry, dict):\n                        continue\n                    _c_parts = _c_entry.get(\"parts\")\n                    if not isinstance(_c_parts, list):\n                        continue\n                    for _p_idx, _c_part in enumerate(_c_parts):\n                        if not isinstance(_c_part, dict):\n                            continue\n                        _fr = _c_part.get(\"functionResponse\")\n                        if isinstance(_fr, dict) and _fr.get(\"response\") is not None:\n                            try:\n                                _ser = json.dumps(_fr[\"response\"], sort_keys=True, default=str)\n                                if 240 <= len(_ser) <= 100_000:\n                                    _fr_last_seen[(str(_fr.get(\"name\", \"\")), _ser)] = (_c_idx, _p_idx)\n                            except Exception:\n                                pass\n\n                for _c_idx, _c_entry in enumerate(_target_contents):\n                    if _fr_budget <= 0 or time.monotonic() > _fr_deadline:\n                        break\n                    if not isinstance(_c_entry, dict):\n                        continue\n                    _c_parts = _c_entry.get(\"parts\")\n                    if not isinstance(_c_parts, list):\n                        continue\n                    _allow_lossy = (_c_idx >= _frozen_content_idx) and (_c_idx < len(_target_contents) - 4)\n                    for _p_idx, _c_part in enumerate(_c_parts):\n                        if not isinstance(_c_part, dict):\n                            continue\n                        _fr = _c_part.get(\"functionResponse\")\n                        if isinstance(_fr, dict) and _fr.get(\"response\") is not None:\n                            _fr_name = str(_fr.get(\"name\", \"\"))\n                            _dup_elided = False\n                            if _allow_lossy:\n                                try:\n                                    _ser = json.dumps(_fr[\"response\"], sort_keys=True, default=str)\n                                    _last = _fr_last_seen.get((_fr_name, _ser))\n                                    if _last is not None and _last[0] > _c_idx:\n                                        _fr[\"response\"] = _elide_dup_fr(_fr[\"response\"])\n                                        _dup_elided = True\n                                except Exception:\n                                    pass\n                            if not _dup_elided:\n                                _fr[\"response\"] = _walk_fr(_fr[\"response\"], _allow_lossy, _fr_name)\n                if _fr_leaves > 0:\n                    request_payload[\"contents\"] = _target_contents\n            except Exception:\n                logger.debug(\"Cloud Code functionResponse lossless compaction skipped\", exc_info=True)\n        if 0 < _fr_after < _fr_before:\n            original_tokens += _fr_before\n            optimized_tokens += _fr_after\n            transforms_applied.append(\"" + cloudCodeGeminiFRLosslessMarker + "\")\n")
+	newBlock := []byte(`        _fr_before = _fr_after = _fr_leaves = 0
+        if _decision.should_compress and isinstance(contents, list):
+            try:
+                # _fr_smart_crush_v1
+                # _fr_token_rank_v2
+                from headroom.transforms.lossless_compaction import compact_lossless
+
+                try:
+                    from headroom._core import minify_json as _fr_minify_json
+                except Exception:
+                    _fr_minify_json = None
+                try:
+                    from headroom.config import CCRConfig as _FRCCRConfig
+                    from headroom.transforms.smart_crusher import smart_crush_tool_output as _fr_smart_crush
+                    _fr_no_ccr = _FRCCRConfig(enabled=False, inject_retrieval_marker=False)
+                except Exception:
+                    _fr_smart_crush = None
+                    _fr_no_ccr = None
+
+                _fr_budget = 500_000
+                _fr_deadline = time.monotonic() + 1.5
+                _fr_skip_lossy_tools = ("read_file", "view_file", "read", "readfile")
+
+                def _large_fr_candidates(s: str):
+                    # Only use one reversible transform across the entire result.
+                    from headroom.transforms import lossless_compaction as lc
+                    chunks = []
+                    start = 0
+                    while len(s) - start > 100_000:
+                        cut = s.rfind("\n", start, start + 100_000)
+                        if cut < start:
+                            return
+                        chunks.append(s[start:cut + 1])
+                        start = cut + 1
+                    chunks.append(s[start:])
+                    for kind, inverses in (
+                        ("search", (lc.search_unheading, lc.search_dir_unheading)),
+                        ("log", (lc.expand_runs,)),
+                    ):
+                        parts = []
+                        for chunk in chunks:
+                            if time.monotonic() >= _fr_deadline:
+                                return
+                            parts.append(compact_lossless(chunk, kind))
+                        candidate = "".join(parts)
+                        if candidate != s and any(time.monotonic() < _fr_deadline and undo(candidate) == s for undo in inverses):
+                            yield candidate
+
+                def _compact_fr_str(s: str, allow_lossy: bool, fr_name: str):
+                    best = s
+                    before = best_tokens = 0
+
+                    def consider(candidate):
+                        nonlocal best, before, best_tokens
+                        if not isinstance(candidate, str) or not candidate or candidate == best or candidate == s:
+                            return
+                        if time.monotonic() >= _fr_deadline:
+                            return
+                        if not before:
+                            before = best_tokens = tokenizer.count_text(s)
+                        tokens = tokenizer.count_text(candidate)
+                        if 0 < tokens < best_tokens:
+                            best, best_tokens = candidate, tokens
+
+                    stripped = s.lstrip()
+                    if len(s) > 100_000:
+                        for candidate in _large_fr_candidates(s):
+                            consider(candidate)
+                        return best, before, best_tokens
+
+                    if _fr_minify_json is not None and stripped.startswith(("{", "[")):
+                        try:
+                            consider(_fr_minify_json(s))
+                        except Exception:
+                            pass
+                    for kind in ("search", "diff", "log", "text"):
+                        if time.monotonic() >= _fr_deadline:
+                            break
+                        previous = best
+                        consider(compact_lossless(s, kind))
+                        if previous != s and time.monotonic() < _fr_deadline:
+                            consider(compact_lossless(previous, kind))
+                    if _fr_smart_crush is not None and len(best) >= 240 and stripped.startswith(("{", "[")) and time.monotonic() <= _fr_deadline:
+                        try:
+                            _crushed, _was_mod, _ = _fr_smart_crush(
+                                best,
+                                ccr_config=_fr_no_ccr,
+                                lossless_only=not (allow_lossy and len(best) >= 2000),
+                            )
+                            if _was_mod:
+                                consider(_crushed)
+                        except Exception:
+                            pass
+                    if allow_lossy and len(best) > 16_000 and fr_name.lower() not in _fr_skip_lossy_tools:
+                        consider(best[:6000] + f"\n...[truncated {len(best) - 10000} chars from older turn]...\n" + best[-4000:])
+                    return best, before, best_tokens
+
+                def _walk_fr(val: Any, allow_lossy: bool = False, fr_name: str = "") -> Any:
+                    nonlocal _fr_before, _fr_after, _fr_leaves, _fr_budget
+                    if _fr_budget <= 0 or time.monotonic() > _fr_deadline:
+                        return val
+                    if isinstance(val, dict):
+                        for _k, _v in val.items():
+                            if _fr_budget <= 0 or time.monotonic() > _fr_deadline:
+                                break
+                            val[_k] = _walk_fr(_v, allow_lossy, fr_name)
+                        return val
+                    if isinstance(val, list):
+                        for _i, _v in enumerate(val):
+                            if _fr_budget <= 0 or time.monotonic() > _fr_deadline:
+                                break
+                            val[_i] = _walk_fr(_v, allow_lossy, fr_name)
+                        return val
+                    if isinstance(val, str) and 120 <= len(val) <= _fr_budget:
+                        if len(val) > 100_000 and (
+                            val.lstrip().startswith(("{", "[", "diff --git ", "--- ", "@@ "))
+                            or "\ndiff --git " in val or "\n@@ " in val or "\n" not in val
+                        ):
+                            return val
+                        _fr_budget -= len(val)
+                        candidate, before, after = _compact_fr_str(val, allow_lossy, fr_name)
+                        if after < before:
+                            _fr_before += before
+                            _fr_after += after
+                            _fr_leaves += 1
+                            return candidate
+                    return val
+
+                def _elide_dup_fr(val: Any) -> Any:
+                    nonlocal _fr_before, _fr_after, _fr_leaves
+                    if isinstance(val, dict):
+                        for _k, _v in val.items():
+                            val[_k] = _elide_dup_fr(_v)
+                        return val
+                    if isinstance(val, list):
+                        for _i, _v in enumerate(val):
+                            val[_i] = _elide_dup_fr(_v)
+                        return val
+                    if isinstance(val, str) and len(val) >= 240:
+                        _rep = "[identical tool output repeated in a later turn]"
+                        _tb = tokenizer.count_text(val)
+                        _ta = tokenizer.count_text(_rep)
+                        if 0 < _ta < _tb:
+                            _fr_before += _tb
+                            _fr_after += _ta
+                            _fr_leaves += 1
+                            return _rep
+                    return val
+
+                _target_contents = request_payload.get("contents")
+                if not isinstance(_target_contents, list):
+                    _target_contents = contents
+
+                _frozen_msg_need = max(0, gemini_frozen_count - (1 if optimization_system_instruction else 0))
+                _frozen_content_idx = 0
+                if _frozen_msg_need > 0:
+                    _seen_msgs = 0
+                    for _ci, _ce in enumerate(_target_contents):
+                        if isinstance(_ce, dict) and any(isinstance(_p.get("text"), str) for _p in self._dict_parts(_ce)):
+                            _seen_msgs += 1
+                        if _seen_msgs >= _frozen_msg_need:
+                            _frozen_content_idx = _ci + 1
+                            break
+                    else:
+                        _frozen_content_idx = len(_target_contents)
+
+                _fr_last_seen: dict[tuple[str, str], tuple[int, int]] = {}
+                for _c_idx, _c_entry in enumerate(_target_contents):
+                    if not isinstance(_c_entry, dict):
+                        continue
+                    _c_parts = _c_entry.get("parts")
+                    if not isinstance(_c_parts, list):
+                        continue
+                    for _p_idx, _c_part in enumerate(_c_parts):
+                        if not isinstance(_c_part, dict):
+                            continue
+                        _fr = _c_part.get("functionResponse")
+                        if isinstance(_fr, dict) and _fr.get("response") is not None:
+                            try:
+                                _ser = json.dumps(_fr["response"], sort_keys=True, default=str)
+                                if 240 <= len(_ser) <= 100_000:
+                                    _fr_last_seen[(str(_fr.get("name", "")), _ser)] = (_c_idx, _p_idx)
+                            except Exception:
+                                pass
+
+                for _c_idx, _c_entry in enumerate(_target_contents):
+                    if _fr_budget <= 0 or time.monotonic() > _fr_deadline:
+                        break
+                    if not isinstance(_c_entry, dict):
+                        continue
+                    _c_parts = _c_entry.get("parts")
+                    if not isinstance(_c_parts, list):
+                        continue
+                    _allow_lossy = (_c_idx >= _frozen_content_idx) and (_c_idx < len(_target_contents) - 4)
+                    for _p_idx, _c_part in enumerate(_c_parts):
+                        if not isinstance(_c_part, dict):
+                            continue
+                        _fr = _c_part.get("functionResponse")
+                        if isinstance(_fr, dict) and _fr.get("response") is not None:
+                            _fr_name = str(_fr.get("name", ""))
+                            _dup_elided = False
+                            if _allow_lossy:
+                                try:
+                                    _ser = json.dumps(_fr["response"], sort_keys=True, default=str)
+                                    _last = _fr_last_seen.get((_fr_name, _ser))
+                                    if _last is not None and _last[0] > _c_idx:
+                                        _fr["response"] = _elide_dup_fr(_fr["response"])
+                                        _dup_elided = True
+                                except Exception:
+                                    pass
+                            if not _dup_elided:
+                                _fr["response"] = _walk_fr(_fr["response"], _allow_lossy, _fr_name)
+                if _fr_leaves > 0:
+                    request_payload["contents"] = _target_contents
+            except Exception:
+                logger.debug("Cloud Code functionResponse lossless compaction skipped", exc_info=True)
+        if 0 < _fr_after < _fr_before:
+            original_tokens += _fr_before
+            optimized_tokens += _fr_after
+            transforms_applied.append("` + cloudCodeGeminiFRLosslessMarker + `")
+`)
 
 	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) {
 		startMarker := []byte("        _fr_before = _fr_after = _fr_leaves = 0\n")
@@ -462,7 +682,7 @@ func CloudCodePatchStatus() (applied, total int) {
 	}{
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "proxy", "handlers", "gemini.py"),
-			markers:  []string{cloudCodePatchMarker, cloudCodeGeminiRoutingMarker, cloudCodeGeminiNonStreamMarker, cloudCodeGeminiFRLosslessMarker},
+			markers:  []string{cloudCodePatchMarker, cloudCodeGeminiRoutingMarker, cloudCodeGeminiNonStreamMarker, "_fr_token_rank_v2"},
 		},
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "providers", "route_specs.py"),

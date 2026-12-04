@@ -107,8 +107,14 @@ func TestCtxWireClaudeRepairsDriftedTarget(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	want := util.ContextModeSpawnFor("claude")
-	stale := append([]string{}, want.Args...)
-	stale[len(stale)-1] = "/old/mise/installs/node/26.12.0/bin/context-mode"
+	_, target, ok := util.SplitContextModeArgs(want.Args)
+	if !ok {
+		t.Fatalf("unexpected context-mode spawn: %v", want.Args)
+	}
+	// The previous install launched the binary directly, even if the
+	// current install uses a cmd shim or npx with additional arguments.
+	stale := append([]string{}, want.Args[:len(want.Args)-len(target)]...)
+	stale = append(stale, "/old/mise/installs/node/26.12.0/bin/context-mode")
 	if mcpStrArrEq(util.ToAnySlice(stale), want.Args) {
 		t.Fatalf("fixture not stale: %v", want.Args)
 	}

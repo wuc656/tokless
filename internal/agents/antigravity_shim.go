@@ -167,7 +167,7 @@ func antigravityShimCompatible() bool {
 		}
 		if strings.Contains(raw, antigravityShimMarker) {
 			_, owned := readAntigravityShimState()
-			return owned && looksLikeAntigravityShim(raw)
+			return (owned || util.Exists(antigravityRealBinFile()) || util.Exists(antigravityVendorBinFile())) && looksLikeAntigravityShim(raw)
 		}
 		return false
 	}
@@ -191,12 +191,14 @@ func installAntigravityShim() (bool, error) {
 	bin, vendor, real := antigravityBinFile(), antigravityVendorBinFile(), antigravityRealBinFile()
 	rendered := renderAntigravityShim()
 	_, owned := readAntigravityShimState()
+	isToklessShim := false
 	if util.IsWin {
 		if raw, exists := util.ReadFileSafe(bin); exists {
-			if !owned || !looksLikeAntigravityShim(raw) {
+			if !looksLikeAntigravityShim(raw) {
 				return false, fmt.Errorf("antigravity launcher: %s is not a Tokless-owned launcher", bin)
 			}
-			if raw == rendered && !util.Exists(vendor) {
+			isToklessShim = true
+			if owned && raw == rendered && !util.Exists(vendor) {
 				return false, nil
 			}
 		} else if util.Exists(bin) {
@@ -238,16 +240,18 @@ func installAntigravityShim() (bool, error) {
 	}
 	if util.IsWin && util.Exists(vendor) {
 		if util.Exists(real) {
-			if !owned {
+			if !owned && !isToklessShim {
 				return false, fmt.Errorf("antigravity launcher: %s already exists without Tokless ownership; refusing to overwrite", real)
 			}
-			state, ok := readAntigravityShimState()
-			if !ok || state.RealDigest == "" {
-				return false, fmt.Errorf("antigravity launcher: missing real-binary ownership digest")
-			}
-			digest, err := antigravityFileDigest(real)
-			if err != nil || digest != state.RealDigest {
-				return false, fmt.Errorf("antigravity launcher: real binary changed outside Tokless; refusing upgrade")
+			if owned {
+				state, ok := readAntigravityShimState()
+				if !ok || state.RealDigest == "" {
+					return false, fmt.Errorf("antigravity launcher: missing real-binary ownership digest")
+				}
+				digest, err := antigravityFileDigest(real)
+				if err != nil || digest != state.RealDigest {
+					return false, fmt.Errorf("antigravity launcher: real binary changed outside Tokless; refusing upgrade")
+				}
 			}
 			if err := os.Remove(real); err != nil {
 				return false, fmt.Errorf("antigravity launcher: replace old real binary: %w", err)

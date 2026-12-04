@@ -391,3 +391,45 @@ func TestAntigravityWriteWindowsUserEnvScriptBroadcastsChange(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallAntigravityShimAdoptsOrphanedToklessShim(t *testing.T) {
+	if !util.IsWin {
+		t.Skip("windows-only")
+	}
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+
+	binDir := filepath.Join(home, "AppData", "Local", "agy", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy.cmd"), []byte(renderAntigravityShim()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy.real.exe"), []byte("old-real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy.exe"), []byte("new-vendor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if !antigravityShimCompatible() {
+		t.Fatal("antigravityShimCompatible() = false, want true for orphaned Tokless shim")
+	}
+	changed, err := installAntigravityShim()
+	if err != nil || !changed {
+		t.Fatalf("installAntigravityShim() = (%v, %v), want (true, nil)", changed, err)
+	}
+	if _, owned := readAntigravityShimState(); !owned {
+		t.Fatal("expected antigravity-cli-proxy.json ownership to be recorded")
+	}
+	if util.Exists(filepath.Join(binDir, "agy.exe")) {
+		t.Fatal("expected agy.exe vendor binary to be stashed into agy.real.exe")
+	}
+	gotReal, err := os.ReadFile(filepath.Join(binDir, "agy.real.exe"))
+	if err != nil || string(gotReal) != "new-vendor" {
+		t.Fatalf("agy.real.exe = %q (%v), want new-vendor", string(gotReal), err)
+	}
+}

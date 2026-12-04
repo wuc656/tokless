@@ -195,6 +195,12 @@ func proxyDaemonEnv() []string {
 	if _, set := os.LookupEnv("HEADROOM_OPENAI_WS_PROPAGATE_UPSTREAM_CLOSE"); !set {
 		out = append(out, "HEADROOM_OPENAI_WS_PROPAGATE_UPSTREAM_CLOSE=1")
 	}
+	if _, set := os.LookupEnv("HEADROOM_ML_STAGE_DEADLINE_SECONDS"); !set {
+		out = append(out, "HEADROOM_ML_STAGE_DEADLINE_SECONDS=2")
+	}
+	if _, set := os.LookupEnv("HEADROOM_COMPRESSION_DEADLINE_MS"); !set {
+		out = append(out, "HEADROOM_COMPRESSION_DEADLINE_MS=4000")
+	}
 	out = append(out, headroomDarwinMallocEnv()...)
 	return out
 }

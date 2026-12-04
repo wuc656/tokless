@@ -2382,3 +2382,21 @@ func TestProxyHealthy(t *testing.T) {
 		t.Fatal("dead proxy must not be healthy")
 	}
 }
+
+func TestHeadroomProxyEnvDefaultsDeadlines(t *testing.T) {
+	unsetEnvForTest(t, "HEADROOM_ML_STAGE_DEADLINE_SECONDS", "HEADROOM_COMPRESSION_DEADLINE_MS")
+	env := proxyDaemonEnv()
+	if !envHasEntry(env, "HEADROOM_ML_STAGE_DEADLINE_SECONDS=2") {
+		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_ML_STAGE_DEADLINE_SECONDS=2")
+	}
+	if !envHasEntry(env, "HEADROOM_COMPRESSION_DEADLINE_MS=4000") {
+		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_COMPRESSION_DEADLINE_MS=4000")
+	}
+
+	t.Setenv("HEADROOM_ML_STAGE_DEADLINE_SECONDS", "10")
+	t.Setenv("HEADROOM_COMPRESSION_DEADLINE_MS", "12000")
+	override := proxyDaemonEnv()
+	if envHasEntry(override, "HEADROOM_ML_STAGE_DEADLINE_SECONDS=2") || envHasEntry(override, "HEADROOM_COMPRESSION_DEADLINE_MS=4000") {
+		t.Fatalf("proxyDaemonEnv() must not override user-supplied deadlines: %#v", override)
+	}
+}

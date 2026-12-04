@@ -22,6 +22,7 @@ const (
 	cloudCodeLosslessWindowsMarker  = "tokless:lossless_windows_backslash_v1"
 	cloudCodePrefixTrackerMarker    = "tokless:restore_frozen_prefix_v1"
 	cloudCodeSmartCrusherMarker     = "tokless:smart_crusher_minify_guard_v1"
+	cloudCodeSSEUsageMarker         = "tokless:cloudcode_sse_usage_v1"
 )
 
 func cloudCodePatchRootsInDirs(dirs []string, rel ...string) []string {
@@ -588,6 +589,15 @@ func patchCloudCodeSmartCrusherMinify(path string) (bool, error) {
 	})
 }
 
+func patchCloudCodeSSEUsage(path string) (bool, error) {
+	old := []byte("            elif provider == \"gemini\":\n                usage_meta = _sse_dict(data.get(\"usageMetadata\"))\n                if usage_meta:\n                    usage_found[\"input_tokens\"] = usage_meta.get(\"promptTokenCount\", 0)\n                    usage_found[\"output_tokens\"] = gemini_output_tokens(usage_meta)\n                    usage_found[\"cache_read_input_tokens\"] = usage_meta.get(\n                        \"cachedContentTokenCount\", 0\n                    )\n")
+	new := []byte("            elif provider == \"gemini\":\n                # " + cloudCodeSSEUsageMarker + "\n                _resp_dict = _sse_dict(data.get(\"response\"))\n                usage_meta = _sse_dict(data.get(\"usageMetadata\")) or _sse_dict(\n                    _resp_dict.get(\"usageMetadata\")\n                )\n                if usage_meta:\n                    usage_found[\"input_tokens\"] = max(\n                        usage_int(usage_found.get(\"input_tokens\")),\n                        usage_int(usage_meta.get(\"promptTokenCount\")),\n                    )\n                    usage_found[\"output_tokens\"] = max(\n                        usage_int(usage_found.get(\"output_tokens\")),\n                        gemini_output_tokens(usage_meta),\n                    )\n                    usage_found[\"cache_read_input_tokens\"] = max(\n                        usage_int(usage_found.get(\"cache_read_input_tokens\")),\n                        usage_int(\n                            usage_meta.get(\n                                \"cachedContentTokenCount\",\n                                usage_meta.get(\"cacheReadInputTokens\", 0),\n                            )\n                        ),\n                    )\n")
+
+	return applyAtomicReplacements(path, cloudCodeSSEUsageMarker, []patchReplacement{
+		{old, new},
+	})
+}
+
 func applyPatchToRoots(patterns []string, label string, patchFns ...func(string) (bool, error)) bool {
 	changed := false
 	seen := map[string]bool{}
@@ -667,6 +677,11 @@ func applyCloudCodePatch() bool {
 		"SmartCrusher JSON minify guard",
 		patchCloudCodeSmartCrusherMinify,
 	) || changed
+	changed = applyPatchToRoots(
+		cloudCodePatchRootsFor("headroom", "proxy", "handlers", "streaming.py"),
+		"Cloud Code SSE usage",
+		patchCloudCodeSSEUsage,
+	) || changed
 	return changed
 }
 
@@ -712,6 +727,10 @@ func CloudCodePatchStatus() (applied, total int) {
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "transforms", "content_router.py"),
 			markers:  []string{cloudCodeSmartCrusherMarker},
+		},
+		{
+			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "proxy", "handlers", "streaming.py"),
+			markers:  []string{cloudCodeSSEUsageMarker},
 		},
 	}
 

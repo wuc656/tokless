@@ -26,7 +26,7 @@ func headroomInstallArgs(upgrade bool, extra ...string) []string {
 		args = append(args, "--upgrade", "--force")
 	}
 	args = append(args, extra...)
-	return append(args, "--python", "3.13", "--with", "opentelemetry-api<1.40", headroomPackage)
+	return append(args, "--python", "3.13", "--with", "opentelemetry-api<1.46", headroomPackage)
 }
 func headroomPythonInstallArgs() []string { return []string{"python", "install", "3.13"} }
 func headroomNativeBuildRisk() bool       { return headroomNativeBuildRiskFor(runtime.GOOS, runtime.GOARCH) }

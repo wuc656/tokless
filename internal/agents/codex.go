@@ -413,7 +413,21 @@ func codexUnmarkedLegacyBearerProxy(raw, endpoint string) bool {
 }
 
 func codexProxyOwned(raw, endpoint string) bool {
-	return codexMarkedCurrentProxy(raw, endpoint) || codexMarkedLegacyBearerProxy(raw, endpoint) || codexLegacyProxy(raw, endpoint) || codexUnmarkedCurrentProxy(raw, endpoint, codexByokFlavor(raw)) || codexUnmarkedLegacyBearerProxy(raw, endpoint)
+	return codexMarkedCurrentProxy(raw, endpoint) || codexMarkedLegacyBearerProxy(raw, endpoint) || codexLegacyProxy(raw, endpoint) || codexUnmarkedCurrentProxy(raw, endpoint, codexByokFlavor(raw)) || codexUnmarkedLegacyBearerProxy(raw, endpoint) || codexOrphanedEndMarkerProxy(raw, endpoint)
+}
+
+func codexOrphanedEndMarkerProxy(raw, endpoint string) bool {
+	if strings.Count(raw, codexMarkerStart) != 0 || strings.Count(raw, codexMarkerEnd) != 1 {
+		return false
+	}
+	if codexRootValue(raw, "model_provider") != "headroom" {
+		return false
+	}
+	block := codexProviderBlock(raw)
+	if block == "" || !strings.Contains(block, `name = "Headroom persistent proxy"`) {
+		return false
+	}
+	return strings.Contains(block, `base_url = "`+endpoint+`"`) || strings.Contains(block, `base_url = '`+endpoint+`'`)
 }
 
 // codexByokFlavor reports whether an existing headroom provider block was
@@ -1037,6 +1051,10 @@ func removeCodexProxyLocked() bool {
 	} else {
 		next = stripCodexRootProviderAssignments(next)
 		next = util.RemoveBlock(next, codexProxyProvider)
+		if strings.Count(next, codexMarkerStart) == 0 {
+			next = strings.ReplaceAll(next, codexMarkerEnd+"\n", "")
+			next = strings.ReplaceAll(next, codexMarkerEnd, "")
+		}
 	}
 	stash, stashOK := loadCodexStash()
 	if !stashOK {

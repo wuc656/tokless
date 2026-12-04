@@ -2911,3 +2911,44 @@ func TestCodexCRLFMatchedMarkedSection(t *testing.T) {
 		t.Fatalf("expected codexNamedProviderBaseURL to match on CRLF")
 	}
 }
+
+func TestRemoveCodexProxyHandlesOrphanedEndMarker(t *testing.T) {
+	codexProxyTestHome(t)
+	path := util.CodexPathsResolved().Config
+	endpoint := ProxyEndpointFor("codex")
+	seeded := strings.Join([]string{
+		`notify = [ "codex-computer-use.exe", "turn-ended" ]`,
+		`model_provider = "headroom"`,
+		`[model_providers.headroom]`,
+		`name = "Headroom persistent proxy"`,
+		`base_url = "` + endpoint + `"`,
+		`wire_api = "responses"`,
+		`supports_websockets = false`,
+		`requires_openai_auth = true`,
+		codexMarkerEnd,
+		``,
+		`[desktop]`,
+		`followUpQueueMode = "steer"`,
+		``,
+	}, "\n")
+	if err := util.WriteFile(path, seeded); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveCodexProxy() {
+		t.Fatalf("expected RemoveCodexProxy() to remove orphaned-end-marker block")
+	}
+	got, ok := util.ReadFileSafe(path)
+	if !ok {
+		t.Fatal("config.toml missing after RemoveCodexProxy")
+	}
+	for _, unwanted := range []string{`model_provider = "headroom"`, `[model_providers.headroom]`, codexMarkerEnd} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("unexpected %q survived removal:\n%s", unwanted, got)
+		}
+	}
+	for _, wanted := range []string{`notify = [`, `[desktop]`, `followUpQueueMode = "steer"`} {
+		if !strings.Contains(got, wanted) {
+			t.Fatalf("expected %q to be preserved:\n%s", wanted, got)
+		}
+	}
+}

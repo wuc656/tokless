@@ -144,10 +144,14 @@ func removeAntigravityIDE() bool {
 	if !ok {
 		return false
 	}
-	raw, exists := util.ReadFileSafe(state.Path)
-	if !exists {
+	contents, err := os.ReadFile(state.Path)
+	if os.IsNotExist(err) {
 		return removeFileRetry(antigravityIDEStateFile()) == nil
 	}
+	if err != nil {
+		return false
+	}
+	raw := string(contents)
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		return false
@@ -201,6 +205,9 @@ func AntigravityIDEProxyWired() bool {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
 	value, ok := cfg.Get(antigravityIDEEndpointKey)
 	return ok && value == antigravityURL()
 }

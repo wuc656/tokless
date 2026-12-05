@@ -719,14 +719,17 @@ func InstallAntigravityCodegraphIndexHook() {
 // false = full tool output (not collapsed). MCP tool calls show the full command.
 func SetAntigravityCompactToolOutput(enabled bool) {
 	for _, f := range antigravitySettingsFiles() {
-		_ = util.EnsureDir(filepath.Dir(f))
-		raw, exists := util.ReadFileSafe(f)
+		contents, err := os.ReadFile(f)
+		if err != nil && !os.IsNotExist(err) {
+			continue
+		}
+		raw := string(contents)
 		if util.HasJSONCComments(raw) {
 			continue
 		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil {
-			if exists && strings.TrimSpace(raw) != "" {
+			if strings.TrimSpace(raw) != "" {
 				continue
 			}
 			cfg = util.NewOrderedMap()
@@ -738,6 +741,9 @@ func SetAntigravityCompactToolOutput(enabled bool) {
 			}
 			ui = util.NewOrderedMap()
 			cfg.Set("ui", ui)
+		}
+		if value, _ := ui.Get("compactToolOutput"); value == enabled {
+			continue
 		}
 		ui.Set("compactToolOutput", enabled)
 		if next := util.StringifyJSON(cfg); next != raw {

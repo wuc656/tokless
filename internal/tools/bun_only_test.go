@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -82,6 +83,8 @@ func TestCodegraphWireClearsUpstreamPromptHookWithoutNode(t *testing.T) {
 
 func TestCodegraphWireCopilotSkipsUpstreamInstallerWithoutNode(t *testing.T) {
 	bunOnlyHome(t)
+	agents.SetIdeProjectRoot(t.TempDir())
+	t.Cleanup(func() { agents.SetIdeProjectRoot("") })
 	calls := 0
 	codegraphUpstreamInstall = func(core.RunOpts, string) bool { calls++; return true }
 	_, _ = codegraphWireCopilot(core.RunOpts{})

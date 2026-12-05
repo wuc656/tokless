@@ -19,6 +19,9 @@ func copilotTestHome(t *testing.T) string {
 	t.Setenv("TOKLESS_HOME", home)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("VSCODE_EXTENSIONS", filepath.Join(home, "extensions"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	tokless := filepath.Join(home, ".local", "bin", "tokless")
 	if util.IsWin {
@@ -130,10 +133,31 @@ func TestCopilotCommandAliasPreservesWindowsScriptExtension(t *testing.T) {
 }
 
 func TestCopilotLegacyVSCodeBlockIsOwned(t *testing.T) {
-	copilotTestHome(t)
-	raw := "{\n" + copilotVSCodeLegacyBlock(false) + "\n}\n"
-	if !copilotVSCodeLegacyManaged(raw) {
-		t.Fatal("legacy VS Code block was not recognized as managed")
+	home := copilotTestHome(t)
+	extensions := filepath.Join(home, "extensions")
+	t.Setenv("VSCODE_EXTENSIONS", extensions)
+	if err := os.MkdirAll(filepath.Join(extensions, "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := copilotVSCodeSettingsFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, sep := range []string{"\n", "\r\n"} {
+		raw := strings.ReplaceAll("{\n"+copilotVSCodeLegacyBlock(false)+"\n}\n", "\n", sep)
+		if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := configureCopilotVSCodeSettings(); err != nil || !changed {
+			t.Fatalf("migrate legacy block: changed=%v err=%v", changed, err)
+		}
+		want := strings.ReplaceAll("{\n"+copilotVSCodeBlock(false)+"\n}\n", "\n", sep)
+		if got := mustReadCopilot(t, path); got != want {
+			t.Fatalf("migration changed surrounding layout: %q", got)
+		}
+		if changed, err := configureCopilotVSCodeSettings(); err != nil || changed {
+			t.Fatalf("repeat configuration: changed=%v err=%v", changed, err)
+		}
 	}
 }
 
@@ -341,7 +365,7 @@ func TestRunCopilotCLISeparatesNativeAndBYOKModes(t *testing.T) {
 
 func TestConfigureCopilotProxyKeepsVSCodeWiringSeparate(t *testing.T) {
 	home := copilotTestHome(t)
-	path := filepath.Join(home, ".config", "Code", "User", "settings.json")
+	path := copilotVSCodeSettingsFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +387,7 @@ func TestConfigureCopilotProxyKeepsVSCodeWiringSeparate(t *testing.T) {
 
 func TestConfigureCopilotAllProxyWiresAndRemovesVSCode(t *testing.T) {
 	home := copilotTestHome(t)
-	path := filepath.Join(home, ".config", "Code", "User", "settings.json")
+	path := copilotVSCodeSettingsFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +408,7 @@ func TestConfigureCopilotAllProxyWiresAndRemovesVSCode(t *testing.T) {
 
 func TestConfigureCopilotProxyHandlesJSONCTrailingBraces(t *testing.T) {
 	home := copilotTestHome(t)
-	path := filepath.Join(home, ".config", "Code", "User", "settings.json")
+	path := copilotVSCodeSettingsFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -395,18 +419,17 @@ func TestConfigureCopilotProxyHandlesJSONCTrailingBraces(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "extensions", "github.copilot-chat-1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	before := mustReadCopilot(t, path)
-	if changed, _ := ConfigureCopilotProxy(); !changed {
-		t.Fatal("Copilot proxy configure failed")
+	if changed, err := configureCopilotVSCodeSettings(); err != nil || !changed {
+		t.Fatalf("configure VS Code: changed=%v err=%v", changed, err)
 	}
-	if raw := mustReadCopilot(t, path); raw != before {
-		t.Fatalf("VS Code JSONC changed: %s", raw)
+	if raw := mustReadCopilot(t, path); !strings.HasSuffix(raw, "}\n// trailing comment with }\n") || !strings.Contains(raw, `"custom": "brace } in string"`) {
+		t.Fatalf("lost JSONC content: %s", raw)
 	}
 }
 
 func TestConfigureCopilotProxyAddsCommaBeforeJSONCComment(t *testing.T) {
 	home := copilotTestHome(t)
-	path := filepath.Join(home, ".config", "Code", "User", "settings.json")
+	path := copilotVSCodeSettingsFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -417,17 +440,22 @@ func TestConfigureCopilotProxyAddsCommaBeforeJSONCComment(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "extensions", "github.copilot-chat-1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureCopilotProxy(); !changed {
-		t.Fatal("Copilot proxy configure failed")
+	if changed, err := configureCopilotVSCodeSettings(); err != nil || !changed {
+		t.Fatalf("configure VS Code: changed=%v err=%v", changed, err)
 	}
-	if raw := mustReadCopilot(t, path); raw != "{\n\t\"custom\": 1 // trailing\n}\n" {
-		t.Fatalf("VS Code JSONC changed: %s", raw)
+	if raw := mustReadCopilot(t, path); !strings.Contains(raw, "\"custom\": 1, // trailing\n") {
+		t.Fatalf("missing comma before comment: %s", raw)
 	}
 }
 
 func TestConfigureRemoveCopilotProxyPreservesTrailingJSONCComment(t *testing.T) {
 	home := copilotTestHome(t)
-	path := filepath.Join(home, ".config", "Code", "User", "settings.json")
+	extensions := filepath.Join(home, "extensions")
+	t.Setenv("VSCODE_EXTENSIONS", extensions)
+	if err := os.MkdirAll(filepath.Join(extensions, "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := copilotVSCodeSettingsFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +463,10 @@ func TestConfigureRemoveCopilotProxyPreservesTrailingJSONCComment(t *testing.T) 
 	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureCopilotProxy(); !changed || !RemoveCopilotProxy() {
+	if changed, err := configureCopilotVSCodeSettings(); err != nil || !changed {
+		t.Fatalf("configure VS Code: changed=%v err=%v", changed, err)
+	}
+	if !RemoveCopilotProxy() {
 		t.Fatal("Copilot proxy configure/remove failed")
 	}
 	if got := mustReadCopilot(t, path); got != original {

@@ -17,9 +17,11 @@ import (
 // ConfigureCodexMcp upserts a [mcp_servers.<tool>] block in config.toml.
 func ConfigureCodexMcp(toolID string) (changed bool, file string) {
 	p := util.CodexPathsResolved()
-	_ = util.EnsureDir(p.Dir)
-	raw, _ := util.ReadFileSafe(p.Config)
-	raw = sweepStaleHookStateEntries(raw)
+	contents, err := os.ReadFile(p.Config)
+	if err != nil && !os.IsNotExist(err) {
+		return false, p.Config
+	}
+	raw := string(contents)
 	var spawn util.McpSpawn
 	if toolID == "codegraph" {
 		spawn = util.WrapAutoIndex("codex", util.PickMcpSpawn("codegraph", "serve", "--mcp"))
@@ -35,13 +37,12 @@ func ConfigureCodexMcp(toolID string) (changed bool, file string) {
 	block.Set("args", spawn.Args)
 	block.Set("enabled", true)
 	block.Set("default_tools_approval_mode", "approve")
-	next := util.UpsertBlock(raw, block, false)
+	next := util.UpsertBlock(sweepStaleHookStateEntries(raw), block, false)
 	next = applyCodexApprovalPolicy(next)
 	if next == raw {
 		return false, p.Config
 	}
-	_ = util.WriteFile(p.Config, next)
-	return true, p.Config
+	return util.WriteFile(p.Config, next) == nil, p.Config
 }
 
 func codexHookStateHeader(key string) string {

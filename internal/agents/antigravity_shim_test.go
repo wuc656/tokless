@@ -206,6 +206,31 @@ func TestAntigravityIDEProxyLifecycle(t *testing.T) {
 	if err != nil || !changed || !AntigravityIDEProxyWired() {
 		t.Fatalf("configure: changed=%v wired=%v err=%v", changed, AntigravityIDEProxyWired(), err)
 	}
+	configured, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if AntigravityIDEProxyWired() {
+		t.Fatal("invalid settings reported as wired")
+	}
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(settings, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if removeAntigravityIDE() || !util.Exists(antigravityIDEStateFile()) {
+		t.Fatal("unreadable settings lost recovery state")
+	}
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, configured, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if !removeAntigravityIDE() {
 		t.Fatal("remove failed")
 	}

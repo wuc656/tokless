@@ -228,6 +228,17 @@ func readFileForTest(t *testing.T, p string) string {
 }
 
 // withMcpTest pins home and cwd to temp dirs so adapter writes stay contained.
+func TestCodexMcpFailedWriteReportsUnchanged(t *testing.T) {
+	withMcpTest(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	t.Setenv("CODEX_HOME", filepath.Join(util.Home(), ".codex"))
+	util.SetWriteFileOverride(func(string, string) error { return os.ErrPermission })
+	t.Cleanup(func() { util.SetWriteFileOverride(nil) })
+	if changed, path := ConfigureCodexMcp("context-mode"); changed {
+		t.Fatalf("reported update after failed write to %s", path)
+	}
+}
+
 func withMcpTest(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()

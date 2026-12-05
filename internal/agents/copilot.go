@@ -987,42 +987,72 @@ func SyncCopilotIdeInstructionsSafe() error {
 }
 
 func syncCopilotIdeInstructionsLocked() error {
+	if !IdeInProject() {
+		return nil
+	}
 	cliPath := util.CopilotPathsResolved().Instructions
 	contents, err := os.ReadFile(cliPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	body := string(contents)
-	ok := err == nil
 	path := copilotIdeInstructionsFile()
-	const begin = "# tokless:copilot-instructions begin"
-	const end = "# tokless:copilot-instructions end"
-	if !ok || strings.TrimSpace(body) == "" {
-		if existing, exists := util.ReadFileSafe(path); exists {
-			start, finish := strings.Index(existing, begin), strings.Index(existing, end)
-			if start >= 0 && finish >= start {
-				finish += len(end)
-				remaining := existing[:start] + existing[finish:]
-				if strings.TrimSpace(remaining) == "" {
-					return clearCopilotProjectFileLocked(path)
-				}
-				return writeCopilotVSCodeFileLocked(path, strings.TrimRight(remaining, "\n")+"\n")
-			}
-		}
-		return nil
-	}
-	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	managed := begin + "\n" + strings.TrimRight(body, "\n") + "\n" + end + "\n"
-	if existing, ok := util.ReadFileSafe(path); ok && strings.TrimSpace(existing) != "" {
-		start := strings.Index(existing, begin)
-		finish := strings.Index(existing, end)
-		if start < 0 || finish < start {
+	existing := string(raw)
+	const begin = "# tokless:copilot-instructions begin"
+	const end = "# tokless:copilot-instructions end"
+	start, finish, after := -1, -1, -1
+	for offset := 0; offset < len(existing); {
+		line, _, newline := strings.Cut(existing[offset:], "\n")
+		next := offset + len(line)
+		if newline {
+			next++
+		}
+		switch strings.TrimSuffix(line, "\r") {
+		case begin:
+			if start >= 0 {
+				return fmt.Errorf("duplicate Copilot instruction marker in %s", path)
+			}
+			start = offset
+		case end:
+			if start < 0 || finish >= 0 {
+				return fmt.Errorf("unexpected Copilot instruction end marker in %s", path)
+			}
+			finish = offset + len(end)
+			after = next
+		}
+		offset = next
+	}
+	if start >= 0 && finish < 0 {
+		return fmt.Errorf("missing Copilot instruction end marker in %s", path)
+	}
+	if strings.TrimSpace(body) == "" {
+		if start < 0 {
+			return nil
+		}
+		remaining := existing[:start] + existing[after:]
+		if remaining == "" {
+			return clearCopilotProjectFileLocked(path)
+		}
+		return writeCopilotVSCodeFileLocked(path, remaining)
+	}
+	managed := begin + "\n" + strings.TrimRight(body, "\n") + "\n" + end
+	if start >= 0 {
+		managed = existing[:start] + managed + existing[finish:]
+	} else {
+		if strings.TrimSpace(existing) != "" {
 			return fmt.Errorf("refusing to overwrite foreign Copilot instructions %s", path)
 		}
-		finish += len(end)
-		managed = existing[:start] + managed + existing[finish:]
+		if err := util.EnsureDir(filepath.Dir(path)); err != nil {
+			return err
+		}
+		managed += "\n"
+	}
+	if managed == existing {
+		return nil
 	}
 	return writeCopilotVSCodeFileLocked(path, managed)
 }

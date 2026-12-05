@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestReexecSelfImplHandoff: real process handoff on every OS.
@@ -260,12 +260,25 @@ func TestInstallPs1SyntaxValid(t *testing.T) {
 	}
 }
 
+func TestReleaseCacheRetryAfterFailure(t *testing.T) {
+	now := time.Now()
+	cache := releaseCache{Tag: "1.2.3", Ts: now.Add(-2 * selfUpdateCacheTTL).UnixMilli(), FailedAt: now.UnixMilli()}
+	if tag, fresh := cache.lookup(now); !fresh || tag != "" {
+		t.Fatalf("expected retry suppression, got %q, %v", tag, fresh)
+	}
+	if _, fresh := cache.lookup(now.Add(selfUpdateCacheNegTTL + time.Second)); fresh {
+		t.Fatal("expected retry after cooldown")
+	}
+}
+
 func TestUpdateCompanionBinaryOnWindowsNoop(t *testing.T) {
 	// Must not panic or fail when companion file does not exist
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "tokless.exe")
 	_ = os.WriteFile(exe, []byte("dummy"), 0o755)
-	updateCompanionBinaryOnWindows(context.Background(), "http://127.0.0.1:0", exe)
+	if path, err := windowsCompanionPath(exe); path != "" || err != nil {
+		t.Fatalf("missing companion: path=%q err=%v", path, err)
+	}
 }
 
 func TestWithEnvKV(t *testing.T) {

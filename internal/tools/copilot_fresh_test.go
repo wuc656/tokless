@@ -19,6 +19,10 @@ func copilotTestHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	util.SetHomeOverride(tmp)
 	agents.SetIdeProjectRoot(tmp)
+	t.Cleanup(func() {
+		agents.SetIdeProjectRoot("")
+		util.SetHomeOverride("")
+	})
 	return tmp
 }
 
@@ -397,8 +401,6 @@ func TestCopilotInstructionBlock(t *testing.T) {
 
 func TestCopilotInstructionToolsSyncIdeInstructions(t *testing.T) {
 	tmp := copilotTestHome(t)
-	t.Cleanup(func() { agents.SetIdeProjectRoot("") })
-	t.Setenv("TOKLESS_TEST", "1")
 
 	for _, tool := range []*core.ToolManifest{codegraph} {
 		ok, err := tool.WireFor["copilot"](core.RunOpts{})
@@ -417,6 +419,27 @@ func TestCopilotInstructionToolsSyncIdeInstructions(t *testing.T) {
 	}
 	if !strings.Contains(ide, cli) {
 		t.Fatalf("IDE instructions missing CLI body\nIDE:\n%s\nCLI:\n%s", ide, cli)
+	}
+	if err := agents.SyncCopilotIdeInstructionsSafe(); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := util.ReadFileSafe(filepath.Join(tmp, ".github", "copilot-instructions.md")); again != ide {
+		t.Fatal("repeated sync changed IDE instructions")
+	}
+	path := filepath.Join(tmp, ".github", "copilot-instructions.md")
+	prefix := "See # tokless:copilot-instructions begin for details.\r\n"
+	suffix := "User notes\r\n\r\n"
+	if err := os.WriteFile(path, []byte(prefix+strings.ReplaceAll(ide, "\n", "\r\n")+suffix), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(util.CopilotPathsResolved().Instructions); err != nil {
+		t.Fatal(err)
+	}
+	if err := agents.SyncCopilotIdeInstructionsSafe(); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != prefix+suffix {
+		t.Fatalf("cleanup changed surrounding text: %q, %v", after, err)
 	}
 }
 

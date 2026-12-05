@@ -733,14 +733,20 @@ func configureCopilotVSCodeSettingsLocked() (bool, error) {
 		return false, os.ErrInvalid
 	}
 	if strings.Contains(raw, copilotVSCodeMarkerHead) || strings.Contains(raw, copilotVSCodeMarkerFoot) {
-		if !copilotVSCodeCurrentManaged(raw) && !copilotVSCodeLegacyManaged(raw) {
+		if copilotVSCodeCurrentManaged(raw) {
+			return false, nil
+		}
+		if !copilotVSCodeLegacyManaged(raw) {
 			return false, os.ErrExist
 		}
 		start, end, _ := copilotVSCodeSpan(raw)
-		next := raw[:start] + copilotVSCodeBlock(strings.Contains(raw[start:end], "(comma-added)")) + raw[end:]
-		if next == raw {
-			return false, nil
+		block := raw[start:end]
+		lineSep := "\n"
+		if strings.Contains(block, "\r\n") {
+			lineSep = "\r\n"
 		}
+		replacement := copilotVSCodeBlock(strings.Contains(block, "(comma-added)")) + "\n"
+		next := raw[:start] + strings.ReplaceAll(replacement, "\n", lineSep) + raw[end:]
 		if util.TryParseJsonc(next) == nil {
 			return false, os.ErrInvalid
 		}

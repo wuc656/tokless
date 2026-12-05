@@ -26,10 +26,10 @@ const selfUpdateRuleWidth = 52
 
 func RunSelfUpdate() int {
 	local := util.ToklessVersion()
-	latest := fetchLatestReleaseTagCached()
+	latest := latestReleaseTag(true)
 	if latest == "" {
 		util.L.Err("Could not reach latest version.")
-		util.L.Raw("  " + util.C.Cyan("curl -fsSL "+installSh+" | bash"))
+		showSelfUpdateRecovery()
 		return 1
 	}
 	if util.SemverGte(local, latest) {
@@ -78,7 +78,7 @@ func selfUpdateRule() {
 
 func fetchLatestReleaseTagWithStatus(local string) string {
 	var latest string
-	runStatus("tokless v"+local+" checking updates…", func() { latest = fetchLatestReleaseTag() })
+	runStatus("tokless v"+local+" checking updates…", func() { latest = latestReleaseTag(false) })
 	return latest
 }
 
@@ -149,12 +149,16 @@ func selfUpdateExec(latest string) (bool, bool) {
 		return false, true
 	}
 	util.L.Err("Update failed: " + err.Error())
+	showSelfUpdateRecovery()
+	return false, false
+}
+
+func showSelfUpdateRecovery() {
 	if util.IsWin {
 		util.L.Raw("  " + util.C.Cyan("Reinstall from https://github.com/"+owner+"/"+repo+"/releases/latest"))
 	} else {
 		util.L.Raw("  " + util.C.Cyan("curl -fsSL "+installSh+" | bash"))
 	}
-	return false, false
 }
 
 // selfUpdateDirect downloads, verifies, and swaps the release in place.
@@ -176,32 +180,62 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 	}
 	defer unlock()
 	base := fmt.Sprintf("https://github.com/%s/%s/releases/download/v%s", owner, repo, latest)
-	download, err := tempDownloadPath(exe)
+	checksums, err := releaseChecksums(ctx, base+"/SHA256SUMS")
+	if err != nil {
+		return err
+	}
+	stage := func(target, asset string) (string, error) {
+		want, ok := checksumFor(checksums, asset)
+		if !ok {
+			return "", fmt.Errorf("checksum %s not found", asset)
+		}
+		path, err := tempDownloadPath(target)
+		if err != nil {
+			return "", err
+		}
+		if err = downloadFile(ctx, base+"/"+asset, path); err == nil {
+			err = verifySHA256(path, want)
+		}
+		if err != nil {
+			_ = os.Remove(path)
+			return "", fmt.Errorf("%s: %w", asset, err)
+		}
+		return path, nil
+	}
+	download, err := stage(exe, asset)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(download)
-	if err := downloadFile(ctx, base+"/"+asset, download); err != nil {
-		return err
-	}
-	want, err := releaseChecksum(ctx, base+"/SHA256SUMS", asset)
-	if err != nil {
-		return err
-	}
-	if err := verifySHA256(download, want); err != nil {
-		return err
-	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(download, 0o755); err != nil {
 			return err
 		}
 	}
-	if err := swapBinary(exe, download); err != nil {
+	companion, err := windowsCompanionPath(exe)
+	if err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		updateCompanionBinaryOnWindows(ctx, base, exe)
+	if companion == "" {
+		return swapBinary(exe, download)
 	}
+	companionAsset, _ := toklessReleaseAssetForExe(companion)
+	staged, err := stage(companion, companionAsset)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	old, err := swapWindowsBinary(exe, download)
+	if err != nil {
+		return err
+	}
+	if err := swapBinary(companion, staged); err != nil {
+		if rerr := renameRetry(old, exe); rerr != nil {
+			return fmt.Errorf("update %s: %w (restore from %s failed: %v)", companion, err, old, rerr)
+		}
+		return fmt.Errorf("update %s: %w (restored %s)", companion, err, exe)
+	}
+	_ = os.Remove(old)
 	return nil
 }
 
@@ -224,53 +258,25 @@ func acquireSelfUpdateLock(dir string) (func(), error) {
 	return unlock, nil
 }
 
-// updateCompanionBinaryOnWindows updates toklessw.exe alongside tokless.exe
-// (or tokless.exe alongside toklessw.exe) so the autostart GUI supervisor daemon
-// never lags behind the main CLI on Windows.
-func updateCompanionBinaryOnWindows(ctx context.Context, base, exe string) {
+func windowsCompanionPath(exe string) (string, error) {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		return
+		return "", nil
 	}
-	dir := filepath.Dir(exe)
-	baseName := strings.ToLower(filepath.Base(exe))
-	var companionName, companionAsset string
-	switch baseName {
+	var name string
+	switch strings.ToLower(filepath.Base(exe)) {
 	case "tokless.exe":
-		companionName = "toklessw.exe"
-		companionAsset = "toklessw-windows-x64.exe"
+		name = "toklessw.exe"
 	case "toklessw.exe":
-		companionName = "tokless.exe"
-		companionAsset = "tokless-windows-x64.exe"
+		name = "tokless.exe"
 	default:
-		return
+		return "", nil
 	}
-	companionPath := filepath.Join(dir, companionName)
-	if _, err := os.Stat(companionPath); err != nil {
-		return
+	path := filepath.Join(filepath.Dir(exe), name)
+	_, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return "", nil
 	}
-	download, err := tempDownloadPath(companionPath)
-	if err != nil {
-		util.L.Warn("failed to stage " + companionName + ": " + err.Error())
-		return
-	}
-	defer os.Remove(download)
-	if err := downloadFile(ctx, base+"/"+companionAsset, download); err != nil {
-		util.L.Warn("failed to download " + companionName + ": " + err.Error())
-		return
-	}
-	want, err := releaseChecksum(ctx, base+"/SHA256SUMS", companionAsset)
-	if err != nil {
-		util.L.Warn("failed to fetch checksum for " + companionName + ": " + err.Error())
-		return
-	}
-	if err := verifySHA256(download, want); err != nil {
-		util.L.Warn("checksum mismatch for " + companionName + ": " + err.Error())
-		return
-	}
-	if err := swapBinary(companionPath, download); err != nil {
-		util.L.Warn("failed to swap " + companionName + ": " + err.Error())
-		return
-	}
+	return path, err
 }
 
 func downloadFile(ctx context.Context, url, path string) error {
@@ -298,7 +304,7 @@ func downloadFile(ctx context.Context, url, path string) error {
 	return f.Close()
 }
 
-func releaseChecksum(ctx context.Context, url, asset string) (string, error) {
+func releaseChecksums(ctx context.Context, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -316,10 +322,7 @@ func releaseChecksum(ctx context.Context, url, asset string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sum, ok := checksumFor(string(body), asset); ok {
-		return sum, nil
-	}
-	return "", fmt.Errorf("checksum for %s not found", asset)
+	return string(body), nil
 }
 
 func checksumFor(body, asset string) (string, bool) {
@@ -354,6 +357,15 @@ func swapBinary(exe, download string) error {
 	if runtime.GOOS != "windows" {
 		return os.Rename(download, exe)
 	}
+	old, err := swapWindowsBinary(exe, download)
+	if err == nil {
+		_ = os.Remove(old)
+	}
+	return err
+}
+
+// swapWindowsBinary retains the previous image for rollback.
+func swapWindowsBinary(exe, download string) (string, error) {
 	old := exe + ".old"
 	removeOldBinaries(exe)
 	if _, err := os.Stat(old); err == nil {
@@ -361,25 +373,23 @@ func swapBinary(exe, download string) error {
 		_ = os.Remove(old)
 	}
 	if err := renameRetry(exe, old); err != nil {
-		return err
+		return "", err
 	}
 	if err := renameRetry(download, exe); err != nil {
 		if rerr := renameRetry(old, exe); rerr != nil {
-			return fmt.Errorf("%w (rollback failed: %v)", err, rerr)
+			return "", fmt.Errorf("%w (rollback failed: %v)", err, rerr)
 		}
-		return err
+		return "", err
 	}
 	// Restore the backup if Defender removed the new image.
 	time.Sleep(time.Second)
 	if _, err := os.Stat(exe); err != nil {
 		if rerr := renameRetry(old, exe); rerr != nil {
-			return fmt.Errorf("new binary missing after swap (%v); restore failed: %v", err, rerr)
+			return "", fmt.Errorf("new binary missing after swap (%v); restore failed: %v", err, rerr)
 		}
-		return fmt.Errorf("new binary missing after swap; previous version restored")
+		return "", fmt.Errorf("new binary missing after swap; previous version restored")
 	}
-	// Not removable while mapped; the next update cleans it.
-	_ = os.Remove(old)
-	return nil
+	return old, nil
 }
 
 // restorePrevious puts this process's backup back, else the first match.
@@ -537,59 +547,52 @@ func selfUpdateCachePath() string {
 	return filepath.Join(home, ".cache", "tokless", "selfupdate.json")
 }
 
-// selfUpdateCachedTag reads the cached tag and whether it is still fresh.
-func selfUpdateCachedTag() (tag string, fresh bool) {
-	p := selfUpdateCachePath()
-	if p == "" {
-		return "", false
+type releaseCache struct {
+	Tag      string `json:"tag"`
+	Ts       int64  `json:"ts"`
+	FailedAt int64  `json:"failed_at,omitempty"`
+}
+
+func (c releaseCache) lookup(now time.Time) (string, bool) {
+	fresh := func(ts int64, ttl time.Duration) bool {
+		age := now.Sub(time.UnixMilli(ts))
+		return ts > 0 && age >= 0 && age <= ttl
 	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return "", false
+	if fresh(c.FailedAt, selfUpdateCacheNegTTL) {
+		return "", true
 	}
-	var c struct {
-		Tag string `json:"tag"`
-		Ts  int64  `json:"ts"`
-	}
-	if json.Unmarshal(b, &c) != nil {
-		return "", false
-	}
-	age := time.Since(time.UnixMilli(c.Ts))
-	ttl := selfUpdateCacheTTL
 	if c.Tag == "" {
-		ttl = selfUpdateCacheNegTTL
+		return "", fresh(c.Ts, selfUpdateCacheNegTTL)
 	}
-	return c.Tag, age <= ttl
+	return c.Tag, fresh(c.Ts, selfUpdateCacheTTL)
 }
 
-func writeSelfUpdateCache(tag string) {
-	p := selfUpdateCachePath()
-	if p == "" {
-		return
-	}
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	b, _ := json.Marshal(struct {
-		Tag string `json:"tag"`
-		Ts  int64  `json:"ts"`
-	}{Tag: tag, Ts: time.Now().UnixMilli()})
-	_ = os.WriteFile(p, b, 0o644)
-}
-
-// fetchLatestReleaseTagCached returns the latest release tag, reading a cached
-// value when fresh.
-func fetchLatestReleaseTagCached() string {
+func latestReleaseTag(force bool) string {
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		return fetchLatestReleaseTag()
 	}
-	if tag, fresh := selfUpdateCachedTag(); fresh {
-		return tag
-	}
-	tag := fetchLatestReleaseTag()
-	if tag == "" {
-		if prev, _ := selfUpdateCachedTag(); prev != "" {
-			return prev
+	path := selfUpdateCachePath()
+	var cache releaseCache
+	if raw, err := os.ReadFile(path); err == nil {
+		if json.Unmarshal(raw, &cache) != nil {
+			cache = releaseCache{}
 		}
 	}
-	writeSelfUpdateCache(tag)
+	if !force {
+		if tag, fresh := cache.lookup(time.Now()); fresh {
+			return tag
+		}
+	}
+	tag := fetchLatestReleaseTag()
+	now := time.Now().UnixMilli()
+	if tag == "" {
+		cache.FailedAt = now
+	} else {
+		cache = releaseCache{Tag: tag, Ts: now}
+	}
+	if path != "" {
+		raw, _ := json.Marshal(cache)
+		_ = util.WriteFileAtomic(path, string(raw), 0o644)
+	}
 	return tag
 }

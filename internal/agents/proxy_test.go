@@ -46,6 +46,7 @@ func TestConfigureProxyAgentRejectsGrok(t *testing.T) {
 
 func TestProxyAgentApplicableRejectsAbsentClients(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	util.SetHomeOverride(home)
 	t.Setenv("HOME", home)
 	t.Setenv("LOCALAPPDATA", t.TempDir())

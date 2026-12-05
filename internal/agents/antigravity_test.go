@@ -9,6 +9,23 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
+func TestAntigravityCompactOutputPreservesMatchingSettings(t *testing.T) {
+	withMcpTest(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	const original = "{ \"ui\" : { \"compactToolOutput\" : false } }\r\n"
+	for _, path := range antigravitySettingsFiles() {
+		if err := util.WriteFile(path, original); err != nil {
+			t.Fatal(err)
+		}
+	}
+	SetAntigravityCompactToolOutput(false)
+	for _, path := range antigravitySettingsFiles() {
+		if got, err := os.ReadFile(path); err != nil || string(got) != original {
+			t.Fatalf("settings changed at %s: %q, %v", path, got, err)
+		}
+	}
+}
+
 func TestConfigureAntigravityMcp_AdoptBareCodegraph(t *testing.T) {
 	withMcpTest(t)
 	mcpFile := filepath.Join(util.Home(), ".gemini", "config", "mcp_config.json")

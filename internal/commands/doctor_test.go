@@ -165,6 +165,10 @@ func TestDoctorHeadroomStatsRowsExcludeModelsAndHarnesses(t *testing.T) {
 	savings := `{"lifetime":{"tokens_saved":44257598,"cost_usd":139.88591,"calls":18250,"savings_percent":2.3},"windows":{"today":{"tokens_saved":500,"cost_usd":0.5,"calls":2,"savings_percent":2},"last_7_days":{"tokens_saved":1000,"cost_usd":1.25,"calls":4,"savings_percent":3},"last_30_days":{"tokens_saved":9000,"cost_usd":9,"calls":30,"savings_percent":4}},"by_model":[{"model":"opus","tokens_saved":100,"cost_usd":71.04,"calls":371,"savings_percent":18.3}],"by_client":[{"client":"opencode","tokens_saved":100,"cost_usd":71.04,"calls":371,"savings_percent":18.3}]}`
 	perf := "noise before json\n{\"by_model\":[{\"model\":\"opus\",\"requests\":371,\"tokens_before\":100,\"tokens_saved\":100,\"savings_pct\":18.3}],\"cache_read_tokens\":40,\"cache_write_tokens\":10,\"cache_hit_pct\":25,\"total_requests\":18250,\"total_tokens_saved\":44257598}"
 	joined := strings.Join(headroomStatsRows(savings, perf), "\n")
+	perfOnly := strings.Join(headroomStatsRows("", perf), "\n")
+	if !strings.Contains(perfOnly, "perf: 18.2K requests") || strings.Contains(perfOnly, "lifetime:") {
+		t.Fatalf("unexpected rows without savings: %s", perfOnly)
+	}
 	for _, want := range []string{"lifetime: 44.3M", "$139.89", "18.2K calls", "2.3%", "today:", "7d:", "30d:", "perf: 18.2K requests", "per-port stats unavailable"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("headroom stats rows missing %q: %s", want, joined)

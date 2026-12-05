@@ -454,18 +454,17 @@ func formatContextModeV2Stats(raw string) []string {
 }
 
 func headroomStatsRows(savingsRaw, perfRaw string) []string {
-	data, err := parseSavings(savingsRaw)
-	if err != nil {
-		return []string{util.C.Dim("unavailable")}
-	}
-	lifetimeRow := fmt.Sprintf("lifetime: %s saved, %s, %s calls, %.1f%%", humanCount(data.Lifetime.TokensSaved), humanUSD(data.Lifetime.CostUSD), humanCount(data.Lifetime.Calls), data.Lifetime.Percent)
-	if data.Lifetime.NewInputSavingsPct > 0 && data.Lifetime.NewInputSavingsPct != data.Lifetime.Percent {
-		lifetimeRow += fmt.Sprintf(" (new-input %.1f%%)", data.Lifetime.NewInputSavingsPct)
-	}
-	rows := []string{lifetimeRow}
-	for _, window := range []struct{ key, label string }{{"today", "today"}, {"last_7_days", "7d"}, {"last_30_days", "30d"}} {
-		if w, ok := data.Windows[window.key]; ok {
-			rows = append(rows, fmt.Sprintf("%s: %s saved, %s, %s calls", window.label, humanCount(w.TokensSaved), humanUSD(w.CostUSD), humanCount(w.Calls)))
+	var rows []string
+	if data, err := parseSavings(savingsRaw); err == nil {
+		lifetimeRow := fmt.Sprintf("lifetime: %s saved, %s, %s calls, %.1f%%", humanCount(data.Lifetime.TokensSaved), humanUSD(data.Lifetime.CostUSD), humanCount(data.Lifetime.Calls), data.Lifetime.Percent)
+		if data.Lifetime.NewInputSavingsPct > 0 && data.Lifetime.NewInputSavingsPct != data.Lifetime.Percent {
+			lifetimeRow += fmt.Sprintf(" (new-input %.1f%%)", data.Lifetime.NewInputSavingsPct)
+		}
+		rows = append(rows, lifetimeRow)
+		for _, window := range []struct{ key, label string }{{"today", "today"}, {"last_7_days", "7d"}, {"last_30_days", "30d"}} {
+			if w, ok := data.Windows[window.key]; ok {
+				rows = append(rows, fmt.Sprintf("%s: %s saved, %s, %s calls", window.label, humanCount(w.TokensSaved), humanUSD(w.CostUSD), humanCount(w.Calls)))
+			}
 		}
 	}
 	if perfRaw != "" {
@@ -492,6 +491,9 @@ func headroomStatsRows(savingsRaw, perfRaw string) []string {
 				rows = append(rows, fmt.Sprintf("transform %s: %s uses", perf.Transforms[0].Transform, humanCount(perf.Transforms[0].Uses)))
 			}
 		}
+	}
+	if len(rows) == 0 {
+		return []string{util.C.Dim("unavailable")}
 	}
 	rows = append(rows, "per-port stats unavailable: headroom has no port dimension")
 	return rows
@@ -558,7 +560,7 @@ func headroomStatsSummary() []string {
 	}()
 	wg.Wait()
 	if err != nil {
-		return []string{util.C.Dim("unavailable")}
+		raw = ""
 	}
 	if perfErr != nil {
 		perfRaw = ""

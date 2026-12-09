@@ -458,3 +458,31 @@ func TestInstallAntigravityShimAdoptsOrphanedToklessShim(t *testing.T) {
 		t.Fatalf("agy.real.exe = %q (%v), want new-vendor", string(gotReal), err)
 	}
 }
+
+func TestRenderAntigravityShimFailOpen(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+
+	rendered := renderAntigravityShim()
+	if !looksLikeAntigravityShim(rendered) {
+		t.Fatalf("looksLikeAntigravityShim(renderAntigravityShim()) = false")
+	}
+	for _, want := range []string{
+		"--connect-timeout 1 --max-time 1",
+		"/health",
+		antigravityDirectGeminiURL,
+		antigravityDirectCloudCodeURL,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered shim missing %q:\n%s", want, rendered)
+		}
+	}
+	if util.IsWin {
+		for _, want := range []string{"setlocal", `System32\curl.exe`} {
+			if !strings.Contains(rendered, want) {
+				t.Fatalf("Windows shim missing %q:\n%s", want, rendered)
+			}
+		}
+	}
+}

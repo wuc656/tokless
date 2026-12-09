@@ -121,21 +121,30 @@ func readAntigravityLauncher(path string) (raw string, script bool, err error) {
 	return string(b), true, err
 }
 
+const (
+	antigravityDirectGeminiURL    = "https://generativelanguage.googleapis.com"
+	antigravityDirectCloudCodeURL = "https://daily-cloudcode-pa.sandbox.googleapis.com"
+)
+
 func renderAntigravityShim() string {
 	u := antigravityURL()
 	if util.IsWin {
 		return "@echo off\r\n" +
+			"setlocal\r\n" +
 			"rem " + antigravityShimMarker + "\r\n" +
 			"set \"REAL=" + antigravityRealBinFile() + "\"\r\n" +
 			"set \"TOKLESS=" + util.ToklessAbsStrict() + "\"\r\n" +
 			"set \"URL=" + u + "\"\r\n" +
 			"\"%TOKLESS%\" __proxy-ensure >nul 2>&1\r\n" +
+			"\"%SystemRoot%\\System32\\curl.exe\" -fsS --connect-timeout 1 --max-time 1 \"%URL%/health\" >nul 2>&1\r\n" +
 			"if errorlevel 1 (\r\n" +
-			"  echo agy: Headroom proxy unavailable; run tokless proxy up --agents antigravity 1>&2\r\n" +
-			"  exit /b 1\r\n" +
+			"  echo agy: Headroom proxy unavailable ^(%URL%^); failing open to direct upstream 1>&2\r\n" +
+			"  set \"" + antigravityProxyEnvKey + "=" + antigravityDirectGeminiURL + "\"\r\n" +
+			"  set \"" + antigravityCloudCodeKey + "=" + antigravityDirectCloudCodeURL + "\"\r\n" +
+			") else (\r\n" +
+			"  set \"" + antigravityProxyEnvKey + "=%URL%\"\r\n" +
+			"  set \"" + antigravityCloudCodeKey + "=%URL%\"\r\n" +
 			")\r\n" +
-			"set \"" + antigravityProxyEnvKey + "=%URL%\"\r\n" +
-			"set \"" + antigravityCloudCodeKey + "=%URL%\"\r\n" +
 			"\"%REAL%\" %*\r\n" +
 			"exit /b %errorlevel%\r\n"
 	}
@@ -144,11 +153,12 @@ func renderAntigravityShim() string {
 		"REAL=" + util.ShQuote(antigravityRealBinFile()) + "\n" +
 		"TOKLESS=" + util.ShQuote(util.ToklessAbsStrict()) + "\n" +
 		"URL=" + util.ShQuote(u) + "\n" +
-		"if ! \"$TOKLESS\" __proxy-ensure >/dev/null 2>&1; then\n" +
-		"  echo 'agy: Headroom proxy unavailable; run tokless proxy up --agents antigravity' >&2\n" +
-		"  exit 1\n" +
+		"\"$TOKLESS\" __proxy-ensure >/dev/null 2>&1 || true\n" +
+		"if curl -fsS --connect-timeout 1 --max-time 1 \"$URL/health\" >/dev/null 2>&1; then\n" +
+		"  GOOGLE_GEMINI_BASE_URL=\"$URL\" CLOUD_CODE_URL=\"$URL\" exec \"$REAL\" \"$@\"\n" +
 		"fi\n" +
-		"GOOGLE_GEMINI_BASE_URL=\"$URL\" CLOUD_CODE_URL=\"$URL\" exec \"$REAL\" \"$@\"\n"
+		"echo \"agy: Headroom proxy unavailable ($URL); failing open to direct upstream\" >&2\n" +
+		"GOOGLE_GEMINI_BASE_URL=\"" + antigravityDirectGeminiURL + "\" CLOUD_CODE_URL=\"" + antigravityDirectCloudCodeURL + "\" exec \"$REAL\" \"$@\"\n"
 }
 
 func antigravityShimApplicable() bool {

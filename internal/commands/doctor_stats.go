@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -565,7 +566,74 @@ func headroomStatsSummary() []string {
 	if perfErr != nil {
 		perfRaw = ""
 	}
-	return headroomStatsRows(raw, perfRaw)
+	rows := headroomStatsRows(raw, perfRaw)
+	if !util.IsRunningInTest() {
+		if extra := fetchHeadroomHealthRow("http://127.0.0.1:8787/stats"); extra != "" {
+			rows = append(rows, extra)
+		}
+	}
+	return rows
+}
+
+func fetchHeadroomHealthRow(url string) string {
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := client.Get(url)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var buf [256 * 1024]byte
+	n, _ := resp.Body.Read(buf[:])
+	if n == 0 {
+		return ""
+	}
+	return headroomRecentHealthRow(string(buf[:n]))
+}
+
+func headroomRecentHealthRow(statsJSON string) string {
+	var payload struct {
+		CCRRetrievals  int64 `json:"ccr_retrievals"`
+		RecentRequests []struct {
+			Provider        string  `json:"provider"`
+			Model           string  `json:"model"`
+			OriginalTokens  int64   `json:"original_tokens"`
+			CacheReadTokens int64   `json:"cache_read_tokens"`
+			Timestamp       float64 `json:"timestamp"`
+		} `json:"recent_requests"`
+	}
+	if json.Unmarshal([]byte(statsJSON), &payload) != nil {
+		return ""
+	}
+	type prevState struct {
+		cacheRead int64
+		ts        float64
+	}
+	prevByKey := map[string]prevState{}
+	var anomalies int
+	for _, r := range payload.RecentRequests {
+		if r.Model == "" || strings.HasPrefix(strings.ToLower(r.Model), "passthrough:") {
+			continue
+		}
+		key := r.Provider + "|" + r.Model
+		if prev, ok := prevByKey[key]; ok {
+			withinWindow := r.Timestamp == 0 || prev.ts == 0 || (r.Timestamp-prev.ts >= 0 && r.Timestamp-prev.ts < 180)
+			if withinWindow && r.OriginalTokens >= 20000 && prev.cacheRead > 0 && (r.CacheReadTokens == 0 || r.CacheReadTokens < prev.cacheRead/2) {
+				anomalies++
+			}
+		}
+		prevByKey[key] = prevState{cacheRead: r.CacheReadTokens, ts: r.Timestamp}
+	}
+	var parts []string
+	if anomalies > 0 {
+		parts = append(parts, fmt.Sprintf("cache-drop warnings: %d", anomalies))
+	}
+	if payload.CCRRetrievals > 0 {
+		parts = append(parts, fmt.Sprintf("headroom_retrieve: %s calls", humanCount(payload.CCRRetrievals)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func labelledStats(tool, out string) []string {

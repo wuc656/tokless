@@ -55,3 +55,21 @@ func TestHeadroomStatsRowsGracefulWithoutNewFields(t *testing.T) {
 		t.Fatalf("unexpected extra rows when fields absent:\n%s", joined)
 	}
 }
+
+func TestHeadroomRecentHealthRowFiltersFalsePositives(t *testing.T) {
+	statsJSON := `{
+		"ccr_retrievals": 3,
+		"recent_requests": [
+			{"provider": "gemini", "model": "m1", "original_tokens": 25000, "cache_read_tokens": 24000, "timestamp": 1000},
+			{"provider": "gemini", "model": "m1", "original_tokens": 26000, "cache_read_tokens": 0, "timestamp": 1060},
+			{"provider": "gemini", "model": "m2", "original_tokens": 25000, "cache_read_tokens": 24000, "timestamp": 1000},
+			{"provider": "gemini", "model": "m2", "original_tokens": 26000, "cache_read_tokens": 0, "timestamp": 1400},
+			{"provider": "gemini", "model": "m3", "original_tokens": 5000, "cache_read_tokens": 4000, "timestamp": 1000},
+			{"provider": "gemini", "model": "m3", "original_tokens": 5000, "cache_read_tokens": 0, "timestamp": 1030}
+		]
+	}`
+	got := headroomRecentHealthRow(statsJSON)
+	if got != "cache-drop warnings: 1, headroom_retrieve: 3 calls" {
+		t.Fatalf("headroomRecentHealthRow() = %q", got)
+	}
+}

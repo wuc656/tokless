@@ -201,6 +201,12 @@ func proxyDaemonEnv() []string {
 	if _, set := os.LookupEnv("HEADROOM_COMPRESSION_DEADLINE_MS"); !set {
 		out = append(out, "HEADROOM_COMPRESSION_DEADLINE_MS=4000")
 	}
+	if _, set := os.LookupEnv("HEADROOM_BEACON"); !set {
+		out = append(out, "HEADROOM_BEACON=off")
+	}
+	if _, set := os.LookupEnv("DO_NOT_TRACK"); !set {
+		out = append(out, "DO_NOT_TRACK=1")
+	}
 	out = append(out, headroomDarwinMallocEnv()...)
 	return out
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
-const headroomPackage = "headroom-ai[proxy]"
+const headroomPackage = "headroom-ai[proxy]==0.45.0"
 const headroomVersionTimeout = 30 * time.Second
 
 var runHeadroom = func(command string, args, env []string, ctx context.Context) util.ExecResult {

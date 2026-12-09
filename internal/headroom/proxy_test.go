@@ -2387,13 +2387,16 @@ func TestProxyHealthy(t *testing.T) {
 }
 
 func TestHeadroomProxyEnvDefaultsDeadlines(t *testing.T) {
-	unsetEnvForTest(t, "HEADROOM_ML_STAGE_DEADLINE_SECONDS", "HEADROOM_COMPRESSION_DEADLINE_MS")
+	unsetEnvForTest(t, "HEADROOM_ML_STAGE_DEADLINE_SECONDS", "HEADROOM_COMPRESSION_DEADLINE_MS", "HEADROOM_BEACON", "DO_NOT_TRACK")
 	env := proxyDaemonEnv()
 	if !envHasEntry(env, "HEADROOM_ML_STAGE_DEADLINE_SECONDS=2") {
 		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_ML_STAGE_DEADLINE_SECONDS=2")
 	}
 	if !envHasEntry(env, "HEADROOM_COMPRESSION_DEADLINE_MS=4000") {
 		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_COMPRESSION_DEADLINE_MS=4000")
+	}
+	if !envHasEntry(env, "HEADROOM_BEACON=off") || !envHasEntry(env, "DO_NOT_TRACK=1") {
+		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_BEACON=off / DO_NOT_TRACK=1")
 	}
 
 	t.Setenv("HEADROOM_ML_STAGE_DEADLINE_SECONDS", "10")

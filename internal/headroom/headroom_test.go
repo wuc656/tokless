@@ -20,13 +20,13 @@ func TestHeadroomInstallArgsAndNativeRisk(t *testing.T) {
 	if got, want := headroomPythonInstallArgs(), []string{"python", "install", "3.13"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Python install args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(false), []string{"tool", "install", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(false), []string{"tool", "install", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]==0.45.0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("install args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(true), []string{"tool", "install", "--upgrade", "--force", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(true), []string{"tool", "install", "--upgrade", "--force", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]==0.45.0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("upgrade args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(true, "--no-build"), []string{"tool", "install", "--upgrade", "--force", "--no-build", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(true, "--no-build"), []string{"tool", "install", "--upgrade", "--force", "--no-build", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]==0.45.0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("no-build upgrade args = %v want %v", got, want)
 	}
 	if !headroomNativeBuildRiskFor("windows", "amd64") || !headroomNativeBuildRiskFor("darwin", "amd64") || headroomNativeBuildRiskFor("darwin", "arm64") || headroomNativeBuildRiskFor("linux", "amd64") {

@@ -86,7 +86,6 @@ command:
 		}
 		argv = injectCodegraphPath(argv, workspace)
 	}
-
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		util.L.Err("mcp spawn: executable not found: " + argv[0])

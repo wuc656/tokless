@@ -6,7 +6,9 @@ type RunOpts struct {
 	Upgrade          bool
 	Agent            string
 	AllowNodeInstall bool
-	Report           func(phase string, frac float64)
+	// NoProject keeps wiring, unwiring and cleanup out of the current directory's project files.
+	NoProject bool
+	Report    func(phase string, frac float64)
 }
 
 func (o RunOpts) Reportf(phase string, frac float64) {
@@ -41,6 +43,8 @@ type AgentManifest struct {
 	ConfigDir func() string
 	Detect    func() Detection
 	Mcp       McpAdapter
+	// FallbackAgentID is the agent used when this one is requested but absent.
+	FallbackAgentID string
 }
 
 // AgentFn wires/unwires one tool for one agent.

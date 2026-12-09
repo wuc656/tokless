@@ -19,8 +19,27 @@ var projectMarkers = []string{".git", "package.json", "go.mod", "Cargo.toml", "p
 func looksLikeProject(dir string) bool {
 	for _, m := range projectMarkers {
 		if util.Exists(filepath.Join(dir, m)) {
+			return !isHomeOrAncestor(dir)
+		}
+	}
+	return false
+}
+
+// isHomeOrAncestor reports whether dir is home or above it; home holds projectmem's global store.
+func isHomeOrAncestor(dir string) bool {
+	di, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for h := util.Home(); h != ""; {
+		if hi, err := os.Stat(h); err == nil && os.SameFile(di, hi) {
 			return true
 		}
+		parent := filepath.Dir(h)
+		if parent == h || parent == "." {
+			break
+		}
+		h = parent
 	}
 	return false
 }
@@ -231,7 +250,7 @@ func RunCursorProjectRulesHook() int {
 		if !looksLikeProject(project) {
 			continue
 		}
-		if ok, err := util.InstallCursorProjectRules(project, false); err != nil || !ok {
+		if ok, err := util.InstallCursorProjectRules(project, false, nil); err != nil || !ok {
 			if err != nil {
 				util.L.Err(err.Error())
 			}
@@ -298,5 +317,9 @@ func resolveHookProjectDirFromInput(input []byte) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	return findProjectDir(paths[0])
+	root := findProjectDir(paths[0])
+	if !looksLikeProject(root) {
+		return ""
+	}
+	return root
 }

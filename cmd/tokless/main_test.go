@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -91,12 +92,31 @@ func TestParseArgsCapturesPositionals(t *testing.T) {
 		{[]string{"init", "--no-autostart"}, "init", []string{"init"}, true, ""},
 		{[]string{"--dry-run", "update"}, "update", []string{"update"}, false, "dry-run"},
 		{[]string{"--dry-run", "init"}, "init", []string{"init"}, false, "dry-run"},
+		{[]string{"--add", "init"}, "init", []string{"init"}, false, "add"},
+		{[]string{"--no-project", "init"}, "init", []string{"init"}, false, "no-project"},
+		{[]string{"--no-self-update", "update"}, "update", []string{"update"}, false, "no-self-update"},
+		{[]string{"--add=true", "init"}, "init", []string{"init"}, false, "add"},
 	}
 	for _, tc := range cases {
 		p := parseArgs(tc.argv)
 		if p.cmd != tc.cmd || !reflect.DeepEqual(p.args, tc.args) || p.bools["no-autostart"] != tc.no || (tc.flag != "" && !p.bools[tc.flag]) {
 			t.Errorf("parseArgs(%v) = cmd %q args %v no-autostart %v", tc.argv, p.cmd, p.args, p.bools["no-autostart"])
 		}
+	}
+}
+
+func TestParseArgsBoolFlagValue(t *testing.T) {
+	if p := parseArgs([]string{"--add=false"}); p.bools["add"] || p.flags["add"] != "" {
+		t.Errorf("--add=false parsed as bools %v flags %v", p.bools, p.flags)
+	}
+	// A non-boolean value must be rejected, never fall back to the default (a real, non-dry run).
+	for _, a := range []string{"--dry-run=yes", "--add=on", "--no-project=1x"} {
+		if p := parseArgs([]string{a, "init"}); len(p.bad) != 1 || p.bools[a[2:strings.IndexByte(a, '=')]] {
+			t.Errorf("parseArgs(%s) bad %v bools %v", a, p.bad, p.bools)
+		}
+	}
+	if got := runProxyCli([]string{"status", "--dry-run=yes"}); got != 2 {
+		t.Errorf("runProxyCli with --dry-run=yes = %d, want 2", got)
 	}
 }
 

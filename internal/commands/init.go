@@ -30,6 +30,13 @@ type InitOptions struct {
 	NoAutostart bool
 	Force       bool
 	Clean       bool
+	// Add keeps tools that are not selected wired and merges, never narrows, the persisted selection.
+	Add bool
+	// NoProject keeps init out of the current repository: no git hooks, Claude
+	// project-local settings, Cursor rules or rules hook, Codex/Copilot/Kilo/Antigravity project files.
+	NoProject bool
+	// NoSelfUpdate keeps the running tokless version for this invocation.
+	NoSelfUpdate bool
 }
 
 func contains(ss []string, s string) bool {
@@ -144,14 +151,17 @@ func runExcludedToolsUnwire(agentID string, allTools, selected []*core.ToolManif
 		if !wired(tool) {
 			continue
 		}
-		now, err := unwire(core.RunOpts{DryRun: opts.DryRun})
+		// Most unwire handlers ignore DryRun, so a preview must never call them.
+		if opts.DryRun {
+			util.L.Sub("[dry-run] would unwire " + tool.Label + " from " + agentID)
+			continue
+		}
+		now, err := unwire(core.RunOpts{NoProject: opts.NoProject})
 		if err != nil || (!now && stillConfigured(tool)) {
-			if !opts.DryRun {
-				util.L.Err(tool.Label + " unwire failed for " + agentID)
-				failed = append(failed, tool.Label)
-				if err != nil {
-					util.L.Sub(err.Error())
-				}
+			util.L.Err(tool.Label + " unwire failed for " + agentID)
+			failed = append(failed, tool.Label)
+			if err != nil {
+				util.L.Sub(err.Error())
 			}
 		}
 	}
@@ -242,9 +252,11 @@ func toolStillWired(tool *core.ToolManifest, agentID string) bool {
 
 func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
+	agents.ProjectLocalDisabled = opts.NoProject
+	defer func() { agents.ProjectLocalDisabled = false }()
 	if os.Getenv("TOKLESS_INSTALLER_RUN") == "1" {
 		opts.Upgrade = true
-	} else {
+	} else if !opts.NoSelfUpdate {
 		MaybeSelfUpdate(opts)
 		util.L.Raw("")
 	}
@@ -345,7 +357,7 @@ func RunInit(opts InitOptions) int {
 	var requested []string
 	switch {
 	case len(opts.Agents) > 0:
-		requested = opts.Agents
+		requested = resolveAgentFallbacks(opts.Agents, func(id string) bool { return installedIDs[id] }, treeSub)
 	case !util.IsInteractive():
 		// Non-interactive shell: wire each detected agent supported by a selected tool.
 		if len(tools) == 0 {
@@ -437,8 +449,8 @@ func RunInit(opts InitOptions) int {
 		refused bool
 	}
 	var wireChanges []wireChange
-	var cursorRollback func()
-	if contains(requested, "cursor") {
+	var cursorRollback func(failed []string)
+	if contains(requested, "cursor") && !opts.NoProject {
 		workspace, _, err := cursorProjectDir(true)
 		if err != nil {
 			failures["cursor"] = []string{"project rules"}
@@ -450,27 +462,45 @@ func RunInit(opts InitOptions) int {
 				wireLogs["cursor"] = snapshotErr.Error()
 			} else {
 				type cursorRuleRollback struct {
-					path, content string
+					path, content, owner string
 				}
 				var newRules []cursorRuleRollback
 				for _, spec := range util.CursorProjectRuleSpecs() {
 					path := filepath.Join(workspace, ".cursor", "rules", spec.Filename)
 					if !util.Exists(path) {
-						newRules = append(newRules, cursorRuleRollback{path: path, content: util.CursorProjectRuleContent(spec)})
+						newRules = append(newRules, cursorRuleRollback{path: path, content: util.CursorProjectRuleContent(spec), owner: spec.Owner})
 					}
 				}
-				cursorRollback = func() {
-					if err := cursorHookSnapshot.Restore(); err != nil {
-						treeSub("Cursor project-rules hook rollback failed: " + err.Error())
-					}
-					for _, rule := range newRules {
-						if raw, ok := util.ReadFileSafe(rule.path); ok && raw == rule.content {
-							_ = os.Remove(rule.path)
+				// Restore rewrites ~/.cursor/hooks.json, so dry-run gets no rollback.
+				if !opts.DryRun {
+					// failed == nil or a rules failure undoes everything; otherwise only rules of failed tools go.
+					cursorRollback = func(failed []string) {
+						full := failed == nil || contains(failed, "project rules") || contains(failed, "project rules hook")
+						if full {
+							if err := cursorHookSnapshot.Restore(); err != nil {
+								treeSub("Cursor project-rules hook rollback failed: " + err.Error())
+							}
+						}
+						for _, rule := range newRules {
+							if owner := core.GetTool(rule.owner); !full && (owner == nil || !contains(failed, owner.Label)) {
+								continue
+							}
+							if raw, ok := util.ReadFileSafe(rule.path); ok && raw == rule.content {
+								_ = os.Remove(rule.path)
+							}
 						}
 					}
 				}
 			}
-			ok, err := util.InstallCursorProjectRules(workspace, opts.DryRun)
+			var adding []string
+			if opts.Add {
+				// The saved selection is merged only after success; rules must already see the added tools.
+				adding = []string{}
+				for _, t := range tools {
+					adding = append(adding, t.ID)
+				}
+			}
+			ok, err := util.InstallCursorProjectRules(workspace, opts.DryRun, adding)
 			if err != nil || !ok {
 				failures["cursor"] = []string{"project rules"}
 				if err != nil {
@@ -486,7 +516,7 @@ func RunInit(opts InitOptions) int {
 	if len(wireIDs) == 0 {
 		if cursorFails, ok := failures["cursor"]; ok && (contains(cursorFails, "project rules") || contains(cursorFails, "project rules hook")) {
 			if cursorRollback != nil {
-				cursorRollback()
+				cursorRollback(cursorFails)
 			}
 		}
 		util.SetQuiet(false)
@@ -523,8 +553,10 @@ func RunInit(opts InitOptions) int {
 		wireBar.Begin(agent.Label)
 		var failed []string
 		wireOut, _ := util.CaptureLogs(func() error {
-			if unwireFailed := runExcludedToolsUnwire(agentID, allTools, tools, opts); len(unwireFailed) > 0 {
-				failed = append(failed, unwireFailed...)
+			if !opts.Add {
+				if unwireFailed := runExcludedToolsUnwire(agentID, allTools, tools, opts); len(unwireFailed) > 0 {
+					failed = append(failed, unwireFailed...)
+				}
 			}
 			for ti, tool := range tools {
 				fn, ok := tool.WireFor[agentID]
@@ -551,7 +583,7 @@ func RunInit(opts InitOptions) int {
 						}
 					}
 				}
-				res, wireErr := fn(core.RunOpts{DryRun: opts.DryRun, Upgrade: opts.Upgrade})
+				res, wireErr := fn(core.RunOpts{DryRun: opts.DryRun, Upgrade: opts.Upgrade, NoProject: opts.NoProject})
 				if wireErr == nil {
 					okWire = res
 				} else {
@@ -617,7 +649,7 @@ func RunInit(opts InitOptions) int {
 				continue
 			}
 			if unwire, ok := change.tool.UnwireFor[change.agent]; ok {
-				removed, err := unwire(core.RunOpts{Agent: change.agent})
+				removed, err := unwire(core.RunOpts{Agent: change.agent, NoProject: opts.NoProject})
 				if err != nil {
 					rollbackFailed = true
 					treeSub("rollback failed: " + change.tool.Label + " from " + change.agent + ": " + err.Error())
@@ -634,7 +666,7 @@ func RunInit(opts InitOptions) int {
 	}
 	if binaryGone {
 		if cursorRollback != nil {
-			cursorRollback()
+			cursorRollback(nil)
 		}
 		if !autostartBefore && proxyAutostartConfigured() {
 			if err := disableProxyAutostart(); err != nil {
@@ -654,12 +686,11 @@ func RunInit(opts InitOptions) int {
 		}
 		return 1
 	}
-	if len(failures) > 0 && cursorRollback != nil {
-		if cursorFails, ok := failures["cursor"]; ok && (contains(cursorFails, "project rules") || contains(cursorFails, "project rules hook")) {
-			cursorRollback()
-		}
+	// A failed Cursor tool keeps the saved selection, so its new rule would point at an unwired tool.
+	if len(failures["cursor"]) > 0 && cursorRollback != nil {
+		cursorRollback(failures["cursor"])
 	}
-	if len(failures) == 0 {
+	if len(failures) == 0 && !opts.DryRun {
 		toolsPkg.EnsureInstructionSeparators(wireIDs)
 	}
 
@@ -684,8 +715,37 @@ func RunInit(opts InitOptions) int {
 	if len(failures) > 0 {
 		return 1
 	}
-	saveSelectionIfNeeded(selectionMode, tools, opts.DryRun)
+	if opts.Add {
+		mergeSelectionIfNeeded(tools, opts.DryRun)
+	} else {
+		saveSelectionIfNeeded(selectionMode, tools, opts.DryRun)
+	}
 	return 0
+}
+
+// mergeSelectionIfNeeded adds tools to a persisted "selected" list; a missing or full selection already covers them.
+func mergeSelectionIfNeeded(tools []*core.ToolManifest, dryRun bool) {
+	saved := util.LoadSelection()
+	if dryRun || saved == nil || saved.Mode != "selected" {
+		return
+	}
+	ids := append([]string{}, saved.Tools...)
+	for _, t := range tools {
+		if !contains(ids, t.ID) {
+			ids = append(ids, t.ID)
+		}
+	}
+	if len(ids) == len(saved.Tools) {
+		return
+	}
+	var merged []*core.ToolManifest
+	for _, id := range ids {
+		if t := core.GetTool(id); t != nil {
+			merged = append(merged, t)
+		}
+	}
+	// Reuses the "all tools" switch to full, so tools added later are wired too.
+	saveSelectionIfNeeded("selected", merged, false)
 }
 
 func initAgentFullyWired(agentID string, tools []*core.ToolManifest) bool {

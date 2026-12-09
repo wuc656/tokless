@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -62,9 +63,10 @@ func IsToklessCursorRuleContent(raw string, spec CursorProjectRuleSpec) bool {
 	return false
 }
 
-// InstallCursorProjectRules installs or updates Tokless-managed Cursor rules in workspace,
-// never overwriting user-authored files, and removing generated files when their tool is deselected.
-func InstallCursorProjectRules(workspace string, dryRun bool) (bool, error) {
+// InstallCursorProjectRules installs Cursor rules in workspace, never overwriting
+// existing files.
+// A non-nil add marks an additive run: its tools count as selected and no existing rule is removed.
+func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (bool, error) {
 	if workspace == "" {
 		return false, fmt.Errorf("Cursor project rules require non-empty workspace")
 	}
@@ -82,11 +84,21 @@ func InstallCursorProjectRules(workspace string, dryRun bool) (bool, error) {
 	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
 		return false, fmt.Errorf("create Cursor rules directory: %w", err)
 	}
+	selected := IsToolSelected
+	if add != nil && LoadSelection() == nil {
+		// A missing selection counts every tool as selected; an additive run writes only its own rules.
+		selected = func(string) bool { return false }
+	}
 	for _, spec := range cursorProjectRuleSpecs {
 		path := filepath.Join(rulesDir, spec.Filename)
-		if !IsToolSelected(spec.Owner) {
-			if data, readErr := os.ReadFile(path); readErr == nil && IsToklessCursorRuleContent(string(data), spec) {
-				_ = os.Remove(path)
+		if !selected(spec.Owner) && !slices.Contains(add, spec.Owner) {
+			if add != nil {
+				continue
+			}
+			if current, err := os.ReadFile(path); err == nil && IsToklessCursorRuleContent(string(current), spec) {
+				if err := os.Remove(path); err != nil {
+					return false, fmt.Errorf("remove Cursor rule %s: %w", spec.Filename, err)
+				}
 			}
 			continue
 		}

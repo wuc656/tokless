@@ -78,6 +78,7 @@ func seedInitEnv(t *testing.T) {
 	t.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
 	t.Setenv("TOKLESS_TEST", "1")
 	t.Setenv("TOKLESS_INSTALLER_RUN", "1")
+	t.Setenv("PATH", os.Getenv("PATH")) // restore PATH after the TOKLESS_TEST rtk shim prepends to it
 }
 
 func readFileString(t *testing.T, path string) string {

@@ -38,7 +38,7 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
-		return runBoundedMcpProxy(cmd, input, output, allowed, mcpInitializeInstructions(tool), afterStart)
+		return runBoundedMcpProxy(cmd, input, output, allowed, mcpInitializeInstructions(tool, env), afterStart)
 	}
 	cmd.Stdin = input
 	cmd.Stdout = output
@@ -72,7 +72,7 @@ var mcpToolPolicies = map[string][]string{
 }
 
 // mcpInitializeInstructions returns the instructions override for a bounded proxy tool.
-func mcpInitializeInstructions(tool string) func() string {
+func mcpInitializeInstructions(tool string, env []string) func() string {
 	switch tool {
 	case "context-mode", "codegraph":
 		return func() string { return "" }

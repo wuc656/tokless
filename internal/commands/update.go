@@ -469,7 +469,7 @@ func resyncInstructionWiringWithAgents(allAgents []*core.AgentManifest, installe
 	}
 	if len(ids) == 0 {
 		if projDir, isProj, projErr := cursorProjectDirInScope(false); projErr == nil && isProj && hasExistingToklessCursorRules(projDir) {
-			_, _ = util.InstallCursorProjectRules(projDir, false)
+			_, _ = util.InstallCursorProjectRules(projDir, false, nil)
 		}
 	}
 }

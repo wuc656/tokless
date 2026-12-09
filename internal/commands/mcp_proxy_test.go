@@ -566,7 +566,7 @@ func TestContextModeInitializeInstructionsForcedEmpty(t *testing.T) {
 	}
 	upstreamInstructions := "upstream tool hints about ctx_purge"
 	response := `{"jsonrpc":"2.0","id":"init-ctx","result":{"protocolVersion":"2024-11-05","instructions":"` + upstreamInstructions + `"}}` + "\n"
-	instructions := mcpInitializeInstructions("context-mode")
+	instructions := mcpInitializeInstructions("context-mode", nil)
 	if instructions == nil {
 		t.Fatal("context-mode should have an instructions func")
 	}
@@ -979,7 +979,7 @@ func TestResolveMcpCommandPrefersBunOverBrokenNode(t *testing.T) {
 }
 
 func TestCodegraphBoundedMcpStripsInstructionsAndCompactsSchema(t *testing.T) {
-	instructions := mcpInitializeInstructions("codegraph")
+	instructions := mcpInitializeInstructions("codegraph", nil)
 	if instructions == nil || instructions() != "" {
 		t.Fatalf("codegraph instructions func should return empty string")
 	}

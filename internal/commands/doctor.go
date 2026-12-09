@@ -131,7 +131,7 @@ func RunDoctor(offline, fix bool) int {
 					}
 					if needsCursorSync {
 						util.L.Sub("fixing " + agent.Label + ": syncing Cursor project rules…")
-						_, _ = util.InstallCursorProjectRules(projDir, false)
+						_, _ = util.InstallCursorProjectRules(projDir, false, nil)
 					}
 				}
 				continue

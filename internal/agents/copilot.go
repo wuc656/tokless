@@ -23,7 +23,7 @@ func SetIdeProjectRoot(p string) { ideProjectRoot = p }
 func IdeProjectRoot() string { return ideRoot() }
 
 // IdeInProject reports whether cwd is a real project root (Copilot IDE files are project-scoped).
-func IdeInProject() bool { return ideRoot() != "." }
+func IdeInProject() bool { return !ProjectLocalDisabled && ideRoot() != "." }
 
 func ideRoot() string {
 	if ideProjectRoot != "" {
@@ -84,10 +84,16 @@ func RemoveCopilotIdeContextModeHook() {
 }
 
 func RemoveCopilotIdeContextModeHookSafe() error {
+	if ProjectLocalDisabled {
+		return nil
+	}
 	return removeOwnedCopilotHook(copilotIdeHooksFile("context-mode.json"), "context-mode hook copilot-vscode")
 }
 
 func HasCopilotIdeContextModeHook() bool {
+	if ProjectLocalDisabled {
+		return false
+	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("context-mode.json"))
 	cfg := util.TryParseJsonc(raw)
 	return ok && cfg != nil && copilotHookOwned(cfg, "context-mode hook copilot-vscode")
@@ -100,6 +106,9 @@ func MigrateCopilotContextModeHooks() {
 		{copilotHooksFile("context-mode-vscode.json"), "context-mode hook copilot-vscode"},
 		{copilotIdeHooksFile("context-mode.json"), "context-mode hook copilot-vscode"},
 	} {
+		if ProjectLocalDisabled && strings.HasPrefix(h.path, copilotIdeHooksDir()) {
+			continue
+		}
 		_ = removeOwnedCopilotHook(h.path, h.marker)
 	}
 }
@@ -162,6 +171,9 @@ func InstallCopilotIdeRtkHook() {
 }
 
 func InstallCopilotIdeRtkHookSafe() error {
+	if ProjectLocalDisabled {
+		return nil
+	}
 	if err := util.EnsureDir(copilotIdeHooksDir()); err != nil {
 		return err
 	}
@@ -184,10 +196,16 @@ func RemoveCopilotIdeRtkHook() {
 }
 
 func RemoveCopilotIdeRtkHookSafe() error {
+	if ProjectLocalDisabled {
+		return nil
+	}
 	return removeOwnedCopilotHook(copilotIdeHooksFile("tokless-rtk.json"), "rtk-hook copilot")
 }
 
 func HasCopilotIdeRtkHook() bool {
+	if ProjectLocalDisabled {
+		return true
+	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("tokless-rtk.json"))
 	cfg := util.TryParseJsonc(raw)
 	return ok && cfg != nil && copilotHookOwned(cfg, "rtk-hook copilot")
@@ -327,6 +345,9 @@ func InstallCopilotIdeCodegraphIndexHook() {
 }
 
 func InstallCopilotIdeCodegraphIndexHookSafe() error {
+	if ProjectLocalDisabled {
+		return nil
+	}
 	if err := util.EnsureDir(copilotIdeHooksDir()); err != nil {
 		return err
 	}
@@ -540,10 +561,16 @@ func RemoveCopilotIdeCodegraphIndexHook() {
 }
 
 func RemoveCopilotIdeCodegraphIndexHookSafe() error {
+	if ProjectLocalDisabled {
+		return nil
+	}
 	return removeOwnedCopilotHook(copilotIdeHooksFile("tokless-codegraph-index.json"), "copilot-hook codegraph-index")
 }
 
 func HasCopilotIdeCodegraphIndexHook() bool {
+	if ProjectLocalDisabled {
+		return true
+	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("tokless-codegraph-index.json"))
 	cfg := util.TryParseJsonc(raw)
 	return ok && cfg != nil && copilotHookOwned(cfg, "copilot-hook codegraph-index")
@@ -675,6 +702,9 @@ func ConfigureCopilotIdeMcp(toolID string) (changed bool, file string) {
 }
 
 func ConfigureCopilotIdeMcpSafe(toolID string) (changed bool, file string, err error) {
+	if ProjectLocalDisabled {
+		return false, "", nil
+	}
 	copilotProjectWriteMu.Lock()
 	defer copilotProjectWriteMu.Unlock()
 	return configureCopilotIdeMcpLocked(toolID)
@@ -831,6 +861,9 @@ func RemoveCopilotIdeMcp(toolID string) bool {
 }
 
 func RemoveCopilotIdeMcpSafe(toolID string) (bool, error) {
+	if ProjectLocalDisabled {
+		return false, nil
+	}
 	copilotProjectWriteMu.Lock()
 	defer copilotProjectWriteMu.Unlock()
 	return removeCopilotIdeMcpLocked(toolID)
@@ -880,6 +913,9 @@ func CopilotMcpBounded(toolID string, ide bool) bool {
 	path := util.CopilotPathsResolved().McpConfig
 	child := "mcpServers"
 	if ide {
+		if ProjectLocalDisabled {
+			return true
+		}
 		path = copilotIdeMcpFile()
 		child = "servers"
 	}
@@ -911,6 +947,9 @@ func CopilotMcpBounded(toolID string, ide bool) bool {
 }
 
 func CopilotIdeMcpHas(toolID string) bool {
+	if ProjectLocalDisabled {
+		return true
+	}
 	raw, ok := util.ReadFileSafe(copilotIdeMcpFile())
 	if !ok {
 		return false
@@ -981,6 +1020,9 @@ func SyncCopilotIdeInstructions() {
 }
 
 func SyncCopilotIdeInstructionsSafe() error {
+	if ProjectLocalDisabled {
+		return nil
+	}
 	copilotProjectWriteMu.Lock()
 	defer copilotProjectWriteMu.Unlock()
 	return syncCopilotIdeInstructionsLocked()

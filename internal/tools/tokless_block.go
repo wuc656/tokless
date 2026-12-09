@@ -230,6 +230,14 @@ type managedSection struct {
 	lines []string
 }
 
+func joinManagedBlocks(blocks []managedSection) string {
+	var all []string
+	for _, b := range blocks {
+		all = append(all, b.lines...)
+	}
+	return strings.Join(all, "\n")
+}
+
 func blocksFromLines(lines []string) []managedSection {
 	var out []managedSection
 	var cur *managedSection
@@ -381,7 +389,14 @@ func removeOwnerInPath(path, cur, owner string) error {
 	head, blocks, tail := fileParts(cleaned)
 	head = stripIndexPreamble(head)
 	owners := ownersFromBlocks(blocks)
-	if !containsOwner(owners, owner) {
+	if owner == "principles" && len(owners) == 0 {
+		// Only the exact tokless text is ours; the heading is common in user files.
+		rest, ours := strings.CutPrefix(joinManagedBlocks(blocks), util.ToklessAgentBody([]string{owner})+"\n")
+		if !ours {
+			return nil
+		}
+		tail = strings.Split(rest, "\n")
+	} else if !containsOwner(owners, owner) {
 		return nil
 	}
 	kept := make([]string, 0, len(owners))

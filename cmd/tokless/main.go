@@ -23,6 +23,7 @@ type parsedArgs struct {
 	args  []string
 	flags map[string]string
 	bools map[string]bool
+	bad   []string // boolean flags given a non-boolean value
 }
 
 var (
@@ -91,6 +92,7 @@ func isSessionBootArg(args []string) bool {
 var boolFlags = map[string]bool{
 	"clean": true, "dry-run": true, "dryrun": true, "fix": true, "force": true, "fresh": true, "help": true, "no-autostart": true,
 	"offline": true, "uninstall": true, "verbose": true, "version": true, "yes": true, "y": true,
+	"add": true, "no-project": true, "no-self-update": true,
 }
 
 // parseArgs mirrors the TS parser: --k=v, --k v, --k, -x short bool.
@@ -100,7 +102,16 @@ func parseArgs(argv []string) parsedArgs {
 		a := argv[i]
 		if strings.HasPrefix(a, "--") {
 			if eq := strings.IndexByte(a, '='); eq != -1 {
-				p.flags[a[2:eq]] = a[eq+1:]
+				// --add=true must not land in flags, where bool readers never look.
+				name, val := a[2:eq], a[eq+1:]
+				if !boolFlags[name] {
+					p.flags[name] = val
+				} else if b, err := strconv.ParseBool(val); err == nil {
+					p.bools[name] = b
+				} else {
+					// --dry-run=yes must not silently run for real.
+					p.bad = append(p.bad, a)
+				}
 			} else if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") && !boolFlags[a[2:]] {
 				p.flags[a[2:]] = argv[i+1]
 				i++
@@ -141,6 +152,9 @@ func helpText() string {
 		"  --tools <list>      Limit to a subset: " + fitList(toolSubset, termWidth(), len("  --tools <list>      Limit to a subset: ")) + "\n" +
 		"  --dry-run           Show what would change without writing anything\n" +
 		"  --no-autostart      Do not start the headroom proxy at login (with init)\n" +
+		"  --add               With --tools, add tools without unwiring unselected ones\n" +
+		"  --no-project        Skip per-repository setup in the current directory (with init)\n" +
+		"  --no-self-update    Run this tokless version without updating it first\n" +
 		"  --uninstall         With disable, also remove tokless-installed binaries/packages\n" +
 		"  --verbose           Show every step\n\n" +
 		util.C.Gray("Docs: https://github.com/wuc656/tokless")
@@ -239,6 +253,10 @@ func proxyHelpText() string {
 // runProxyCli dispatches proxy commands.
 func runProxyCli(argv []string) int {
 	p := parseArgs(argv)
+	if len(p.bad) > 0 {
+		util.L.Err("Invalid boolean value(s): " + strings.Join(p.bad, ", ") + ". Use true or false.")
+		return 2
+	}
 	if p.bools["verbose"] {
 		util.SetVerbose(true)
 	}
@@ -400,6 +418,10 @@ func run() int {
 	}
 
 	p := parseArgs(os.Args[1:])
+	if len(p.bad) > 0 {
+		util.L.Err("Invalid boolean value(s): " + strings.Join(p.bad, ", ") + ". Use true or false.")
+		return 2
+	}
 	if p.bools["verbose"] {
 		util.SetVerbose(true)
 	}
@@ -440,7 +462,10 @@ func run() int {
 		Force:   p.bools["force"],
 		Clean:   p.bools["clean"] || p.bools["fresh"],
 
-		NoAutostart: p.bools["no-autostart"],
+		NoAutostart:  p.bools["no-autostart"],
+		Add:          p.bools["add"],
+		NoProject:    p.bools["no-project"],
+		NoSelfUpdate: p.bools["no-self-update"],
 	}
 
 	var code int

@@ -19,9 +19,7 @@ const (
 	cloudCodeRuntimePatchMarker     = "CLOUDCODE_INTERNAL_SLASH_PREFIX"
 	cloudCodeRoutesPatchMarker      = "tokless:cloudcode_routes_v3"
 	cloudCodeStreamingPatchMarker   = "tokless:binary_streaming_passthrough_v1"
-	cloudCodeLosslessWindowsMarker  = "tokless:lossless_windows_backslash_v1"
 	cloudCodePrefixTrackerMarker    = "tokless:restore_frozen_prefix_v1"
-	cloudCodeSmartCrusherMarker     = "tokless:smart_crusher_minify_guard_v1"
 	cloudCodeSSEUsageMarker         = "tokless:cloudcode_sse_usage_v1"
 )
 
@@ -534,57 +532,11 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
 	}
 	return writePatchedFile(path, bytes.Replace(data, old, new, 1))
 }
-
-func patchCloudCodeLosslessWindows(path string) (bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	if bytes.Contains(data, []byte(cloudCodeLosslessWindowsMarker)) {
-		return false, nil
-	}
-
-	oldDir := []byte("def search_dir_heading(text: str) -> str:\n    \"\"\"Fold grep ``path:line:content`` rows by DIRECTORY.\n\n    Consecutive rows whose path shares a parent directory collapse to that\n    directory once (a header ending in ``/``), then ``base:line:content`` rows\n    beneath it. Complements :func:`search_heading` (which factors a repeated\n    *file*): this factors a repeated *directory* across distinct files — the\n    common ``grep -rn`` case where each file has a single match, so file-heading\n    saves nothing but the shared directory repeats on every row. Rows whose path\n    has no ``/`` pass through untouched. Exactly reversed by\n    :func:`search_dir_unheading`; ``compact_lossless`` verifies the round-trip.\n    \"\"\"\n    lines, had_trailing = _split_keep_trailing(text)\n    if not lines:\n        return text\n    out: list[str] = []\n    current_dir: str | None = None\n    for line in lines:\n        m = None if _TIMESTAMP_ROW_RE.match(line) else _GREP_ROW_RE.match(line)\n        if m and \"/\" in m.group(\"path\"):\n            path = m.group(\"path\")\n            cut = path.rindex(\"/\") + 1\n            dir_part, base = path[:cut], path[cut:]\n            if dir_part != current_dir:\n                out.append(dir_part)\n                current_dir = dir_part\n            out.append(f\"{base}:{m.group('line')}:{m.group('content')}\")\n        else:\n            out.append(line)\n            current_dir = None\n    return _join(out, had_trailing)\n\n\ndef search_dir_unheading(text: str) -> str:\n    \"\"\"Exact inverse of :func:`search_dir_heading`.\n\n    A *header* is a line ending in ``/`` immediately followed by a\n    ``base:line:content`` data row; it is consumed and re-prefixed onto each\n    following data row until a non-data line appears.\n    \"\"\"\n    lines, had_trailing = _split_keep_trailing(text)\n    if not lines:\n        return text\n    out: list[str] = []\n    current_dir: str | None = None\n    n = len(lines)\n    i = 0\n    while i < n:\n        line = lines[i]\n        data = _DIR_DATA_RE.match(line)\n        if current_dir is not None and data:\n            out.append(f\"{current_dir}{line}\")\n            i += 1\n            continue\n        if line.endswith(\"/\") and i + 1 < n and _DIR_DATA_RE.match(lines[i + 1]):\n            current_dir = line\n            i += 1\n            continue\n        current_dir = None\n        out.append(line)\n        i += 1\n    return _join(out, had_trailing)\n")
-	newDir := []byte("def search_dir_heading(text: str, *, backslash: bool = False) -> str:\n    \"\"\"Fold grep ``path:line:content`` rows by DIRECTORY (" + cloudCodeLosslessWindowsMarker + ").\"\"\"\n    separators = \"/\\\\\" if backslash else \"/\"\n    lines, had_trailing = _split_keep_trailing(text)\n    if not lines:\n        return text\n    out: list[str] = []\n    current_dir: str | None = None\n    for line in lines:\n        m = None if _TIMESTAMP_ROW_RE.match(line) else _GREP_ROW_RE.match(line)\n        path = m.group(\"path\") if m else \"\"\n        cut = max(path.rfind(sep) for sep in separators) + 1\n        if m and cut:\n            dir_part, base = path[:cut], path[cut:]\n            if dir_part != current_dir:\n                out.append(dir_part)\n                current_dir = dir_part\n            out.append(f\"{base}:{m.group('line')}:{m.group('content')}\")\n        else:\n            out.append(line)\n            current_dir = None\n    return _join(out, had_trailing)\n\n\ndef search_dir_unheading(text: str, *, backslash: bool = False) -> str:\n    \"\"\"Exact inverse of :func:`search_dir_heading`.\"\"\"\n    header_ends = (\"/\", \"\\\\\") if backslash else (\"/\",)\n    lines, had_trailing = _split_keep_trailing(text)\n    if not lines:\n        return text\n    out: list[str] = []\n    current_dir: str | None = None\n    n = len(lines)\n    i = 0\n    while i < n:\n        line = lines[i]\n        data = _DIR_DATA_RE.match(line)\n        if current_dir is not None and data:\n            out.append(f\"{current_dir}{line}\")\n            i += 1\n            continue\n        if line.endswith(header_ends) and i + 1 < n and _DIR_DATA_RE.match(lines[i + 1]):\n            current_dir = line\n            i += 1\n            continue\n        current_dir = None\n        out.append(line)\n        i += 1\n    return _join(out, had_trailing)\n")
-
-	oldSearch := []byte("        if kind == \"search\":\n            # Two independent folds; keep the smaller that round-trips exactly.\n            # search_heading factors a repeated FILE (many matches in one file);\n            # search_dir_heading factors a repeated DIRECTORY (one match each\n            # across many files in a dir — the grep -rn case the file fold misses).\n            best = content\n            for candidate, inverse in (\n                (search_heading(content), search_unheading),\n                (search_dir_heading(content), search_dir_unheading),\n            ):\n                if inverse(candidate) == content and _smaller(candidate, best):\n                    best = candidate\n            return best\n")
-	newSearch := []byte("        if kind == \"search\":\n            folds = [\n                (search_heading(content), search_unheading),\n                (search_dir_heading(content), search_dir_unheading),\n            ]\n            if \"\\\\\" in content:\n                folds.append(\n                    (\n                        search_dir_heading(content, backslash=True),\n                        lambda s: search_dir_unheading(s, backslash=True),\n                    )\n                )\n            best = content\n            for candidate, inverse in folds:\n                if inverse(candidate) == content and _smaller(candidate, best):\n                    best = candidate\n            return best\n")
-
-	replacements := []patchReplacement{
-		{oldDir, newDir},
-		{oldSearch, newSearch},
-	}
-	oldTSAnchor := []byte("    r\"|\\d{1,2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:\\s|\\]|$)\"  # bare 15:03:53 / [15:03:53]\n")
-	if !bytes.Contains(data, []byte("Tomcat OneLineFormatter")) {
-		var extraTS strings.Builder
-		if !bytes.Contains(data, []byte("[IWEF]")) {
-			extraTS.WriteString("    r\"|\\d{4}/\\d{2}/\\d{2}[ T]\\d{1,2}:\\d{2}\"  # Go log, nginx error log: 2026/09/02 14:30\n")
-			extraTS.WriteString("    r\"|[IWEF]\\d{4}\\s+\\d{1,2}:\\d{2}\"  # klog/glog: E0902 14:30\n")
-			extraTS.WriteString("    r\"|[DIWEFA], \\[\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}\"  # Ruby Logger\n")
-		}
-		extraTS.WriteString("    r\"|[A-Z][a-z]{2} [A-Z][a-z]{2}\\s+\\d{1,2} \\d{2}:\\d{2}\"  # ctime, Apache error log\n")
-		extraTS.WriteString("    r\"|\\d{2}-[A-Z][a-z]{2}-\\d{4} \\d{2}:\\d{2}\"  # Tomcat OneLineFormatter\n")
-		newTS := append([]byte(extraTS.String()), oldTSAnchor...)
-		replacements = append([]patchReplacement{{oldTSAnchor, newTS}}, replacements...)
-	}
-
-	return applyAtomicReplacements(path, cloudCodeLosslessWindowsMarker, replacements)
-}
-
 func patchCloudCodePrefixTracker(path string) (bool, error) {
 	old := []byte("    # Defensive: if a transform dropped prefix messages, restore them.\n    if len(restored) < frozen:\n        return list(original_messages[:frozen]) + restored, frozen\n")
 	new := []byte("    # " + cloudCodePrefixTrackerMarker + "\n    if len(restored) < len(original_messages):\n        frozen_originals = original_messages[:frozen]\n        live: list[dict[str, Any]] = []\n        frozen_idx = 0\n        for message in restored:\n            if frozen_idx < frozen and _canonicalize_for_prefix_compare(\n                message\n            ) == _canonicalize_for_prefix_compare(frozen_originals[frozen_idx]):\n                frozen_idx += 1\n                continue\n            live.append(message)\n        return list(frozen_originals) + live, frozen\n")
 
 	return applyAtomicReplacements(path, cloudCodePrefixTrackerMarker, []patchReplacement{
-		{old, new},
-	})
-}
-
-func patchCloudCodeSmartCrusherMinify(path string) (bool, error) {
-	old := []byte("                            if compressed == content:\n                                from headroom._core import minify_json\n\n                                minified = minify_json(content)\n                                if minified is not None:\n")
-	new := []byte("                            if compressed == content:\n                                from headroom._core import minify_json\n\n                                # " + cloudCodeSmartCrusherMarker + "\n                                try:\n                                    minified = minify_json(content)\n                                except ValueError as exc:\n                                    logger.debug(\"JSON minify skipped: %s\", exc)\n                                    minified = None\n                                if minified is not None:\n")
-
-	return applyAtomicReplacements(path, cloudCodeSmartCrusherMarker, []patchReplacement{
 		{old, new},
 	})
 }
@@ -663,19 +615,9 @@ func applyCloudCodePatch() bool {
 		patchCloudCodeStreamingPassthrough,
 	) || changed
 	changed = applyPatchToRoots(
-		cloudCodePatchRootsFor("headroom", "transforms", "lossless_compaction.py"),
-		"Lossless Windows backslash fold",
-		patchCloudCodeLosslessWindows,
-	) || changed
-	changed = applyPatchToRoots(
 		cloudCodePatchRootsFor("headroom", "cache", "prefix_tracker.py"),
 		"Prefix tracker frozen restore",
 		patchCloudCodePrefixTracker,
-	) || changed
-	changed = applyPatchToRoots(
-		cloudCodePatchRootsFor("headroom", "transforms", "content_router.py"),
-		"SmartCrusher JSON minify guard",
-		patchCloudCodeSmartCrusherMinify,
 	) || changed
 	changed = applyPatchToRoots(
 		cloudCodePatchRootsFor("headroom", "proxy", "handlers", "streaming.py"),
@@ -717,16 +659,8 @@ func CloudCodePatchStatus() (applied, total int) {
 			markers:  []string{cloudCodeStreamingPatchMarker},
 		},
 		{
-			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "transforms", "lossless_compaction.py"),
-			markers:  []string{cloudCodeLosslessWindowsMarker},
-		},
-		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "cache", "prefix_tracker.py"),
 			markers:  []string{cloudCodePrefixTrackerMarker},
-		},
-		{
-			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "transforms", "content_router.py"),
-			markers:  []string{cloudCodeSmartCrusherMarker},
 		},
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "proxy", "handlers", "streaming.py"),

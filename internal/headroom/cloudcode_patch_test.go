@@ -787,3 +787,49 @@ func TestPatchCloudCodeSSEUsage(t *testing.T) {
 		t.Fatalf("second patchCloudCodeSSEUsage = (%v, %v), want (false, nil)", changed, err)
 	}
 }
+
+func TestApplyCloudCodePatch0460(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	defer util.SetHomeOverride("")
+
+	siteRel := filepath.Join("lib", "python3.13", "site-packages")
+	if util.IsWin {
+		siteRel = filepath.Join("Lib", "site-packages")
+	}
+	site := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", siteRel)
+
+	files := map[string]string{
+		filepath.Join("headroom", "providers", "cloudcode", "runtime.py"): "CLOUDCODE_INTERNAL_PREFIX = \"v1internal:\"\nCLOUDCODE_VERSIONED_INTERNAL_PREFIX = \"v1/v1internal:\"\n\nANTIGRAVITY_DAILY_API_URL = \"https://daily-cloudcode-pa.sandbox.googleapis.com\"\n\n\ndef normalize_cloudcode_passthrough_path(path: str) -> str | None:\n    \"\"\"Return the canonical Cloud Code internal path, or ``None`` when unrelated.\"\"\"\n    clean_path = path.lstrip(\"/\")\n    if not clean_path.startswith((CLOUDCODE_INTERNAL_PREFIX, CLOUDCODE_VERSIONED_INTERNAL_PREFIX)):\n        return None\n    if clean_path.startswith(\"v1/\"):\n        clean_path = clean_path[3:]\n    return f\"/{clean_path}\"\n",
+		filepath.Join("headroom", "providers", "proxy_routes.py"): "        normalized_cloudcode_path = normalize_cloudcode_passthrough_path(path)\n        if normalized_cloudcode_path is not None:\n            normalize_request_path(request, normalized_cloudcode_path)\n\n            return await proxy.handle_passthrough(\n                request,\n                # Antigravity's non-generateContent calls (fetchAvailableModels,\n                # loadCodeAssist) land here, not in the Gemini handler, so the\n                # daily-sandbox routing has to happen at this seam too (#4957).\n                cloudcode_passthrough_target(\n                    request.headers.get(\"user-agent\"),\n                    _api_target(proxy, \"cloudcode\"),\n                ),\n            )\n",
+		filepath.Join("headroom", "proxy", "handlers", "gemini.py"): "    async def handle_google_cloudcode_stream(\n        self,\n        request: Request,\n    ) -> StreamingResponse | JSONResponse:\n        \"\"\"Handle Pi/OpenClaw Google Cloud Code Assist and Antigravity streaming requests.\"\"\"\n        from fastapi import HTTPException\n        from fastapi.responses import JSONResponse\n\n        from headroom.proxy.helpers import _read_request_json\n        from headroom.utils import extract_user_query\n\n        start_time = time.time()\n        request_id = await self._next_request_id()\n\n        try:\n            body = await _read_request_json(request)\n        contents = request_payload.get(\"contents\", [])\n        headers = dict(request.headers.items())\n        if not messages:\n            original_tokens = 0\n        optimized_messages = messages\n            if not is_antigravity:\n                if optimized_system:\n                    request_payload[\"systemInstruction\"] = optimized_system\n                elif \"systemInstruction\" in request_payload:\n                    del request_payload[\"systemInstruction\"]\n\n        tokens_saved = original_tokens - optimized_tokens\n        optimization_latency = (time.time() - start_time) * 1000\n        base_url = self._resolve_cloudcode_base_url(is_antigravity)\n        stream_url = f\"{base_url}/v1internal:streamGenerateContent\"\n        if request.url.query:\n            stream_url = f\"{stream_url}?{request.url.query}\"\n\n        return await self._stream_response(\n            stream_url,\n            headers,\n            body,\n            \"gemini\",\n            model,\n            request_id,\n            original_tokens,\n            optimized_tokens,\n            tokens_saved,\n            transforms_applied,\n            tags,\n            optimization_latency,\n            prefix_tracker=gemini_prefix_tracker,\n            original_messages=messages,\n            conversation_key=self._gemini_conversation_key(gemini_prefix_tracker),\n            # None on a bypassed turn: its 0 is not the running total.\n            conversation_tokens_saved=(max(0, tokens_saved) if _decision.should_compress else None),\n        )\n    def _is_cloudcode_antigravity_request(\n        self, body: dict[str, Any], headers: dict[str, str]\n    ) -> bool:\n        \"\"\"Detect Pi/OpenClaw antigravity requests routed via Cloud Code Assist.\"\"\"\n        user_agent = headers.get(\"user-agent\", \"\").lower()\n        body_user_agent = str(body.get(\"userAgent\", \"\")).lower()\n        return (\n            body.get(\"requestType\") == \"agent\"\n            or body_user_agent == \"antigravity\"\n            or user_agent.startswith(\"antigravity/\")\n        )\n\n    def _resolve_cloudcode_base_url(self, is_antigravity: bool) -> str:\n        \"\"\"Resolve upstream base URL for Pi Cloud Code Assist / Antigravity traffic.\"\"\"\n        if is_antigravity:\n            return ANTIGRAVITY_DAILY_API_URL\n        return getattr(self, \"CLOUDCODE_API_URL\", DEFAULT_CLOUDCODE_API_URL).rstrip(\"/\")\n",
+		filepath.Join("headroom", "providers", "route_specs.py"): "CLOUDCODE_HANDLER_ROUTES: tuple[ProviderHandlerRoute, ...] = (\n    ProviderHandlerRoute(\n        \"POST\",\n        \"/v1internal:streamGenerateContent\",\n        \"handle_google_cloudcode_stream\",\n    ),\n    ProviderHandlerRoute(\n        \"POST\",\n        \"/v1/v1internal:streamGenerateContent\",\n        \"handle_google_cloudcode_stream\",\n    ),\n)\n",
+		filepath.Join("headroom", "proxy", "handlers", "openai.py"): "        headers = dict(request.headers.items())\n        headers.pop(\"host\", None)\n        headers.pop(\"accept-encoding\", None)\n        client = classify_client(headers)\n        tags = extract_tags(headers)\n        # PR-A5 (P5-49): strip internal x-headroom-* before forwarding upstream.\n        headers = dict(request.headers.items())\n        headers.pop(\"host\", None)\n        headers.pop(\"accept-encoding\", None)\n        client = classify_client(headers)\n        tags = extract_tags(headers)\n        if _upstream_response is not None:\n        async def generate():\n            try:\n                async with contextlib.aclosing(upstream_response) as response:\n                    async for chunk in response.aiter_bytes():\n                        if stream_state[\"ttfb_ms\"] is None:\n                            stream_state[\"ttfb_ms\"] = (time.time() - start_time) * 1000\n                        stream_state[\"total_bytes\"] += len(chunk)\n                        stream_state[\"sse_buffer\"].extend(chunk)\n                        if len(stream_state[\"sse_buffer\"]) > MAX_SSE_BUFFER_SIZE:\n                            tail = bytes(stream_state[\"sse_buffer\"][-MAX_SSE_BUFFER_SIZE // 2 :])\n                            stream_state[\"sse_buffer\"] = bytearray(tail)\n\n                        _absorb_usage(\n                            self._parse_sse_usage_from_buffer(stream_state, stream_provider)\n                        )\n                        yield chunk\n            finally:\n                completed_normally = True\n                buf = stream_state[\"sse_buffer\"]\n                if len(buf) > 0:\n                    buf.extend(b\"\\n\\n\")\n                    # A truncated stream can end inside a multi-byte character;\n                    # the strict decoder then raises and would skip the outcome\n                    # below. Keep the usage already parsed, drop the unusable\n                    # tail, and report the stream as failed.\n                    try:\n                        _absorb_usage(\n                            self._parse_sse_usage_from_buffer(stream_state, stream_provider)\n                        )\n                    except UnicodeDecodeError:\n                        completed_normally = False\n",
+		filepath.Join("headroom", "cache", "prefix_tracker.py"): "    # Defensive: if a transform dropped prefix messages, restore them.\n    if len(restored) < frozen:\n        return list(original_messages[:frozen]) + restored, frozen\n",
+		filepath.Join("headroom", "proxy", "handlers", "streaming.py"): "            elif provider == \"gemini\":\n                usage_meta = _sse_dict(data.get(\"usageMetadata\"))\n                if usage_meta:\n                    usage_found[\"input_tokens\"] = usage_meta.get(\"promptTokenCount\", 0)\n                    usage_found[\"output_tokens\"] = gemini_output_tokens(usage_meta)\n                    usage_found[\"cache_read_input_tokens\"] = usage_meta.get(\n                        \"cachedContentTokenCount\", 0\n                    )\n",
+	}
+
+	for rel, content := range files {
+		p := filepath.Join(site, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !applyCloudCodePatch() {
+		t.Fatal("applyCloudCodePatch() = false, want true on 0.46.0 files")
+	}
+	if applied, total := CloudCodePatchStatus(); applied != 10 || total != 10 {
+		t.Fatalf("CloudCodePatchStatus() = (%d, %d), want (10, 10)", applied, total)
+	}
+	runtimeData, err := os.ReadFile(filepath.Join(site, "headroom", "providers", "cloudcode", "runtime.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(runtimeData), "ANTIGRAVITY_DAILY_API_URL") {
+		t.Fatal("patched runtime.py lost ANTIGRAVITY_DAILY_API_URL")
+	}
+}

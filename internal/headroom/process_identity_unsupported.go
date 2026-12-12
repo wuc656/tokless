@@ -21,3 +21,7 @@ func killProcess(proc *os.Process) error {
 	return fmt.Errorf("process identity unavailable for pid %d", proc.Pid)
 }
 func processGone(*os.Process) bool { return false }
+
+func identifyProcessFingerprint(pid int) (string, string, error) {
+	return "", "", fmt.Errorf("process identity unsupported on this OS")
+}

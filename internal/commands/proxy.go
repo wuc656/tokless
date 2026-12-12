@@ -340,7 +340,13 @@ func RunProxyUp(opts InitOptions) int {
 			failed++
 		}
 	}
+	copilotStarted := false
 	rollback := func() {
+		if copilotStarted {
+			if err := stopCopilotProxy(); err != nil {
+				util.L.Sub("copilot proxy rollback failed: " + err.Error())
+			}
+		}
 		if grokStarted {
 			if err := stopGrokProxy(); err != nil {
 				util.L.Sub("grok proxy rollback failed: " + err.Error())
@@ -368,6 +374,15 @@ func RunProxyUp(opts InitOptions) int {
 		rollback()
 		logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
 		return 1
+	}
+	if contains(headroomAgents, "copilot") && agents.CopilotVSCodeProxyWired() && !copilotProxyRunning() {
+		if err := startCopilotProxy(); err != nil {
+			util.L.Err("copilot VS Code proxy failed to start: " + err.Error())
+			rollback()
+			logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+			return 1
+		}
+		copilotStarted = true
 	}
 	if len(headroomAgents) == 0 {
 		if grokSelected {

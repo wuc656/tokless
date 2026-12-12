@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -73,6 +74,24 @@ func (p *reverseProxyBufferPool) Put(b []byte) {
 }
 
 var byokBufferPool = newReverseProxyBufferPool()
+
+var (
+	byokSharedTransportMu   sync.Mutex
+	byokSharedTransport     http.RoundTripper
+	defaultBYOKTransportPtr = reflect.ValueOf(byokTransportFactory).Pointer()
+)
+
+func getBYOKTransport() http.RoundTripper {
+	if reflect.ValueOf(byokTransportFactory).Pointer() != defaultBYOKTransportPtr {
+		return byokTransportFactory()
+	}
+	byokSharedTransportMu.Lock()
+	defer byokSharedTransportMu.Unlock()
+	if byokSharedTransport == nil {
+		byokSharedTransport = byokTransportFactory()
+	}
+	return byokSharedTransport
+}
 
 var byokTransportFactory = func() http.RoundTripper {
 	return &http.Transport{
@@ -620,53 +639,70 @@ func RunBYOKGatewayServe() error {
 					_ = s.Close()
 				}
 				closeListeners(nextListeners)
-				rollbackCommitted := committed
-				rollbackCommitted.Generation = nextCommitted.Generation + 1
-				rollbackCommitted.PreviousGeneration = nextCommitted.Generation
-				rollbackCommitted.CoordinatorNonce = coordinator.Nonce()
-				rollbackCommitNonce, rollbackErr := util.NewRoutingToken()
-				rollbackCommitted.CommitNonce = rollbackCommitNonce
-				rollbackCommitted.State = util.RoutingStateCommitted
-				for i := range rollbackCommitted.Lanes {
-					rollbackCommitted.Lanes[i].Generation = rollbackCommitted.Generation
-					rollbackCommitted.Lanes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
-					rollbackCommitted.Lanes[i].Ready = true
-				}
-				for i := range rollbackCommitted.Routes {
-					rollbackCommitted.Routes[i].Generation = rollbackCommitted.Generation
-					rollbackCommitted.Routes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
-					rollbackCommitted.Routes[i].Revoked = false
-					rollbackCommitted.Routes[i].RevokedGeneration = 0
-				}
-				rollbackPreparing := rollbackCommitted
-				rollbackPreparing.Generation = rollbackCommitted.Generation - 1
-				rollbackPreparing.PreviousGeneration = nextCommitted.Generation
-				rollbackPreparing.State = util.RoutingStatePreparing
-				rollbackPreparing.CommitNonce = ""
-				for i := range rollbackPreparing.Lanes {
-					rollbackPreparing.Lanes[i].Generation = rollbackPreparing.Generation
-					rollbackPreparing.Lanes[i].Ready = false
-				}
-				for i := range rollbackPreparing.Routes {
-					rollbackPreparing.Routes[i].Generation = rollbackPreparing.Generation
-					rollbackPreparing.Routes[i].Revoked = true
-					rollbackPreparing.Routes[i].RevokedGeneration = rollbackPreparing.Generation
-				}
-				if rollbackErr == nil {
-					rollbackErr = coordinator.Publish(rollbackPreparing)
-				}
-				if rollbackErr == nil {
-					rollbackErr = coordinator.Publish(rollbackCommitted)
-				}
-				if rollbackErr == nil {
-					for _, lane := range rollbackCommitted.Lanes {
-						if _, rollbackErr = coordinator.Acquire(rollbackCommitted, lane); rollbackErr != nil {
-							break
+				if cur, ok := coordinator.Current(); ok && cur.Generation() > committed.Generation {
+					curGen := cur.Generation()
+					needPreparing := cur.Generation() != preparing.Generation
+					rollbackCommitted := committed
+					rollbackCommitted.Lanes = append(committed.Lanes[:0:0], committed.Lanes...)
+					rollbackCommitted.Routes = append(committed.Routes[:0:0], committed.Routes...)
+					if needPreparing {
+						rollbackCommitted.Generation = curGen + 2
+						rollbackCommitted.PreviousGeneration = curGen + 1
+					} else {
+						rollbackCommitted.Generation = curGen + 1
+						rollbackCommitted.PreviousGeneration = curGen
+					}
+					rollbackCommitted.CoordinatorNonce = coordinator.Nonce()
+					rollbackCommitNonce, rollbackErr := util.NewRoutingToken()
+					rollbackCommitted.CommitNonce = rollbackCommitNonce
+					rollbackCommitted.State = util.RoutingStateCommitted
+					for i := range rollbackCommitted.Lanes {
+						rollbackCommitted.Lanes[i].Generation = rollbackCommitted.Generation
+						rollbackCommitted.Lanes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
+						rollbackCommitted.Lanes[i].Ready = true
+					}
+					for i := range rollbackCommitted.Routes {
+						rollbackCommitted.Routes[i].Generation = rollbackCommitted.Generation
+						rollbackCommitted.Routes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
+						rollbackCommitted.Routes[i].Revoked = false
+						rollbackCommitted.Routes[i].RevokedGeneration = 0
+					}
+					if needPreparing {
+						rollbackPreparing := rollbackCommitted
+						rollbackPreparing.Lanes = append(rollbackCommitted.Lanes[:0:0], rollbackCommitted.Lanes...)
+						rollbackPreparing.Routes = append(rollbackCommitted.Routes[:0:0], rollbackCommitted.Routes...)
+						rollbackPreparing.Generation = curGen + 1
+						rollbackPreparing.PreviousGeneration = curGen
+						rollbackPreparing.State = util.RoutingStatePreparing
+						rollbackPreparing.CommitNonce = ""
+						for i := range rollbackPreparing.Lanes {
+							rollbackPreparing.Lanes[i].Generation = rollbackPreparing.Generation
+							rollbackPreparing.Lanes[i].Ready = false
+						}
+						for i := range rollbackPreparing.Routes {
+							rollbackPreparing.Routes[i].Generation = rollbackPreparing.Generation
+							rollbackPreparing.Routes[i].Revoked = true
+							rollbackPreparing.Routes[i].RevokedGeneration = rollbackPreparing.Generation
+						}
+						if rollbackErr == nil {
+							rollbackErr = coordinator.Publish(rollbackPreparing)
 						}
 					}
-				}
-				if rollbackErr != nil {
-					util.L.Warn("rebuild BYOK routes: rollback failed: " + rollbackErr.Error())
+					if rollbackErr == nil {
+						rollbackErr = coordinator.Publish(rollbackCommitted)
+					}
+					if rollbackErr == nil {
+						for _, lane := range rollbackCommitted.Lanes {
+							if _, rollbackErr = coordinator.Acquire(rollbackCommitted, lane); rollbackErr != nil {
+								break
+							}
+						}
+					}
+					if rollbackErr != nil {
+						util.L.Warn("rebuild BYOK routes: rollback failed: " + rollbackErr.Error())
+					} else {
+						committed = rollbackCommitted
+					}
 				}
 				continue
 			}
@@ -1173,7 +1209,7 @@ func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = byokTransportFactory()
+	proxy.Transport = getBYOKTransport()
 	proxy.BufferPool = byokBufferPool
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {

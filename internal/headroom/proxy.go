@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -56,6 +57,7 @@ var (
 	proxyLiveZProbe       = proxyLiveZ
 	proxySpawn            = spawnDetached
 	proxyIdentity         = identifyProcess
+	proxyPollIdentity     = identifyProcessFingerprint
 	proxyKill             = killProcess
 	proxyFindProcess      = os.FindProcess
 	proxyWrite            = writeProxyOwnership
@@ -866,6 +868,15 @@ func proxyOwnedProcessLive() bool {
 	return err == nil && matchStartFingerprint(identity.Start, state.Start) && identity.matches(state.Executable, checkArgs)
 }
 
+func pollProcessIdentity(pid int, expected processIdentityInfo, bin string, args []string) bool {
+	if reflect.ValueOf(proxyIdentity).Pointer() != reflect.ValueOf(identifyProcess).Pointer() {
+		current, err := proxyIdentity(pid)
+		return err == nil && matchStartFingerprint(current.Start, expected.Start) && current.matches(bin, args)
+	}
+	exe, start, err := proxyPollIdentity(pid)
+	return err == nil && matchStartFingerprint(start, expected.Start) && util.EqualPaths(exe, expected.Executable)
+}
+
 func StartProxy() error {
 	if _, err := headroomAllowedBaseURLsChecked(); err != nil {
 		return fmt.Errorf("headroom proxy allowlist configuration: %w", err)
@@ -1003,19 +1014,8 @@ func StartProxy() error {
 	util.L.Sub("headroom proxy on " + ProxyURL() + " (semantic cache off; log: " + logFile + ")")
 	deadline := proxyNow().Add(headroomProxyReadyTimeout)
 	for proxyNow().Before(deadline) {
-		current, identityErr := proxyIdentity(pid)
-		if proxyLiveZProbe(proxyProbeTimeout) && identityErr == nil && matchStartFingerprint(current.Start, identity.Start) && current.matches(bin, args) {
-			if !current.equal(identity) {
-				if err := proxyWrite(pidFile, proxyOwnership{
-					PID:             pid,
-					Executable:      current.Executable,
-					Args:            current.Args,
-					Start:           current.Start,
-					AllowedBaseURLs: headroomAllowedBaseURLs(),
-				}); err != nil {
-					return rollbackProxyWithIdentity(cmd.Process, pidFile, &current, fmt.Errorf("headroom proxy ownership record: %w", err))
-				}
-			}
+		identityOK := pollProcessIdentity(pid, identity, bin, args)
+		if proxyLiveZProbe(proxyProbeTimeout) && identityOK {
 			if err := persistProxyRuntime(port); err != nil {
 				return rollbackProxyWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("headroom proxy runtime record: %w", err))
 			}

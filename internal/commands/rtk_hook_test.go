@@ -1536,7 +1536,7 @@ func TestRunRtkHookCodexPowerShellOffPath(t *testing.T) {
 	rtkWhich = func(string) string { return "" }
 	rtkResolveBin = func() string { return `C:\Users\u\.local\bin\rtk.exe` }
 
-	out := runRtkHookInput(t, `{"tool_name":"bash","tool_input":{"command":"git status; echo ok"}}`, RunRtkHookCodex)
+	out := runRtkHookInput(t, `{"tool_name":"powershell","tool_input":{"command":"git status"}}`, RunRtkHookCopilot)
 	var resp struct {
 		HookSpecificOutput struct {
 			UpdatedInput map[string]any `json:"updatedInput"`
@@ -1545,8 +1545,16 @@ func TestRunRtkHookCodexPowerShellOffPath(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &resp); err != nil {
 		t.Fatalf("json: %v out=%q", err, out)
 	}
-	if cmd, _ := resp.HookSpecificOutput.UpdatedInput["command"].(string); !strings.Contains(cmd, `& 'C:\Users\u\.local\bin\rtk.exe' git status; echo ok`) {
+	if cmd, _ := resp.HookSpecificOutput.UpdatedInput["command"].(string); !strings.Contains(cmd, `& 'C:\Users\u\.local\bin\rtk.exe' git status`) {
 		t.Fatalf("expected PowerShell & '...' invocation, got %q", cmd)
+	}
+
+	bashOut := runRtkHookInput(t, `{"tool_name":"bash","tool_input":{"command":"pwsh -Command \"git status\""}}`, RunRtkHookCodex)
+	if err := json.Unmarshal([]byte(bashOut), &resp); err != nil {
+		t.Fatalf("json: %v out=%q", err, bashOut)
+	}
+	if cmd, _ := resp.HookSpecificOutput.UpdatedInput["command"].(string); strings.HasPrefix(cmd, "& '") {
+		t.Fatalf("bash tool_name must not emit outer PowerShell & '...' syntax, got %q", cmd)
 	}
 }
 

@@ -178,6 +178,9 @@ func InstallCopilotIdeRtkHookSafe() error {
 		return err
 	}
 	cmd := copilotRtkHookCommand()
+	if cmd == "" {
+		return errNoStableTokless
+	}
 	entry := util.NewOrderedMap()
 	entry.Set("type", "command")
 	entry.Set("command", cmd)

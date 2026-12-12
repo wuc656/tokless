@@ -298,7 +298,7 @@ func GatherVersionsForce() map[string]VersionInfo { return gatherVersions(true) 
 
 func GatherVersionsForceFor(ids []string) map[string]VersionInfo { return gatherVersions(true, ids...) }
 
-var versionChannels = map[string]string{"rtk": "github", "codegraph": "npm", "context-mode": "npm", "tokless": "npm", "headroom": "uv"}
+var versionChannels = map[string]string{"rtk": "github", "codegraph": "npm", "context-mode": "npm", "headroom": "uv"}
 
 // gatherVersions probes ids (all tools when empty).
 func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
@@ -308,7 +308,6 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 			"codegraph":    {Installed: nil, Latest: strp("1.1.6"), Channel: "npm", Present: false},
 			"context-mode": {Installed: nil, Latest: strp("1.0.169"), Channel: "npm", Present: false},
 			"headroom":     {Installed: strp("0.35.0"), Latest: strp("0.35.0"), Channel: "uv", Present: HeadroomInstalled()},
-			"tokless":      {Installed: strp("0.1.0"), Latest: strp("0.1.0"), Channel: "npm", Present: false},
 		}
 		if len(ids) == 0 {
 			return all
@@ -390,8 +389,6 @@ func InstalledVersionFor(id string) *string {
 		return npmInstalledVersion("context-mode")
 	case "headroom":
 		return HeadroomInstalledVersion()
-	case "tokless":
-		return npmInstalledVersion("tokless")
 	}
 	return nil
 }
@@ -405,8 +402,6 @@ func InstalledPathFor(id string) string {
 		return npmPkgDir("@colbymchenry/codegraph")
 	case "context-mode":
 		return npmPkgDir("context-mode")
-	case "tokless":
-		return npmPkgDir("tokless")
 	case "headroom":
 		if !HeadroomInstalled() {
 			return ""
@@ -464,7 +459,7 @@ func npmPkgDirFromPrefixes(pkg, npmPrefix, userPrefix string) string {
 	return ""
 }
 
-var toolIDs = []string{"rtk", "codegraph", "context-mode", "tokless", "headroom"}
+var toolIDs = []string{"rtk", "codegraph", "context-mode", "headroom"}
 
 var latestFetcher = fetchLatestFor
 
@@ -480,8 +475,6 @@ func fetchLatestFor(id string) *string {
 			return &v
 		}
 		return nil
-	case "tokless":
-		return npmLatest("tokless")
 	case "headroom":
 		return pypiLatest("headroom-ai")
 	}

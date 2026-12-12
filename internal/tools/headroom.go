@@ -15,6 +15,9 @@ var acquireProxyLifecycleLock = headroompkg.AcquireProxyLifecycleLock
 
 // headroomWired reports agents with an applicable config that tokless can wire.
 func headroomWired(id string) bool {
+	if id == "copilot" {
+		return agents.CopilotCLIProxyApplicable() || agents.CopilotVSCodeProxyApplicable()
+	}
 	return agents.ProxyEndpointFor(id) != "" && agents.ProxyAgentApplicable(id)
 }
 

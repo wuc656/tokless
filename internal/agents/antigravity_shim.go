@@ -123,7 +123,7 @@ func readAntigravityLauncher(path string) (raw string, script bool, err error) {
 
 const (
 	antigravityDirectGeminiURL    = "https://generativelanguage.googleapis.com"
-	antigravityDirectCloudCodeURL = "https://daily-cloudcode-pa.sandbox.googleapis.com"
+	antigravityDirectCloudCodeURL = "https://daily-cloudcode-pa.googleapis.com"
 )
 
 func renderAntigravityShim() string {

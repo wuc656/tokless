@@ -16,7 +16,7 @@ func TestRemovePrinciplesAlone(t *testing.T) {
 		{"user text after", ours + "\n## Mine\n\nkeep me\n", "## Mine\n\nkeep me\n"},
 		{"user's own section", "## Principles\n\nBe kind.\n", "## Principles\n\nBe kind.\n"},
 		{"edited section", ours + "my extra rule\n", "my extra rule\n"},
-		{"another tool needs it", withCaveman, withCaveman},
+		{"another tool needs it", withCaveman, util.ToklessAgentBody([]string{"caveman"}) + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			util.SetHomeOverride(t.TempDir())

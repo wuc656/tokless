@@ -183,6 +183,13 @@ $wOld   = "$wDest.old"
 try {
     Remove-Item -LiteralPath $wTmp -Force -ErrorAction SilentlyContinue
     Invoke-WebRequest -Uri $wUrl -OutFile $wTmp -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+    if ($sums) {
+        $wLine = ($sums -split "`n") | Where-Object { $_.Trim() -match "\s+\*?$([regex]::Escape($wAsset))$" } | Select-Object -First 1
+        if (-not $wLine) { throw "Missing checksum for $wAsset in SHA256SUMS" }
+        $wExpected = ($wLine.Trim() -split "\s+")[0].ToLowerInvariant()
+        $wActual = (Get-FileHash -LiteralPath $wTmp -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($wActual -ne $wExpected) { throw "SHA256 mismatch for $wAsset" }
+    }
     if (Test-Path -LiteralPath $wDest) {
         Remove-Item -LiteralPath $wOld -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $wOld) { $wOld = "$wDest.old.$PID" }
@@ -192,6 +199,7 @@ try {
     Remove-Item -LiteralPath $wOld -Force -ErrorAction SilentlyContinue
 } catch {
     Remove-Item -LiteralPath $wTmp -Force -ErrorAction SilentlyContinue
+    Write-Host "Warning: failed to install ${wAsset}: $_" -ForegroundColor Yellow
 }
 
 if ($selfUpdatePath) {

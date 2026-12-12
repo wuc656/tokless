@@ -41,9 +41,9 @@ func rtkEnsureInstalled(opts core.RunOpts) (bool, error) {
 		shimPath := filepath.Join(shimDir, "rtk")
 		_ = os.Remove(shimPath)
 		if util.IsWin {
-			_ = os.WriteFile(shimPath+".bat", []byte("@echo ok"), 0o755)
+			_ = os.WriteFile(shimPath+".bat", []byte("@echo rtk 1.0.0\r\n"), 0o755)
 		} else {
-			_ = os.WriteFile(shimPath, []byte("#!/bin/sh\necho ok"), 0o755)
+			_ = os.WriteFile(shimPath, []byte("#!/bin/sh\necho rtk 1.0.0\n"), 0o755)
 		}
 		sep := ":"
 		if util.IsWin {

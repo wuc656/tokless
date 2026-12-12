@@ -12,9 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -58,7 +60,59 @@ func scheduledTaskText(raw []byte) string {
 		}
 		return string(utf16.Decode(u))
 	}
-	return strings.ToValidUTF8(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"), "?")
+	trimmed := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	if utf8.ValidString(trimmed) {
+		return trimmed
+	}
+	if decoded := decodeACP(raw); decoded != "" {
+		return decoded
+	}
+	return strings.ToValidUTF8(trimmed, "?")
+}
+
+var (
+	kernel32DLL             = syscall.NewLazyDLL("kernel32.dll")
+	procMultiByteToWideChar = kernel32DLL.NewProc("MultiByteToWideChar")
+	procGetACP              = kernel32DLL.NewProc("GetACP")
+)
+
+func windowsACP() uintptr {
+	acp, _, _ := procGetACP.Call()
+	return acp
+}
+
+func decodeACP(raw []byte) string {
+	return decodeCodePage(0, raw)
+}
+
+func decodeCodePage(cp uintptr, raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	n, _, _ := procMultiByteToWideChar.Call(
+		cp,
+		0,
+		uintptr(unsafe.Pointer(&raw[0])),
+		uintptr(len(raw)),
+		0,
+		0,
+	)
+	if n == 0 {
+		return ""
+	}
+	wbuf := make([]uint16, n)
+	r, _, _ := procMultiByteToWideChar.Call(
+		cp,
+		0,
+		uintptr(unsafe.Pointer(&raw[0])),
+		uintptr(len(raw)),
+		uintptr(unsafe.Pointer(&wbuf[0])),
+		n,
+	)
+	if r == 0 {
+		return ""
+	}
+	return string(utf16.Decode(wbuf[:r]))
 }
 
 func parseScheduledTask(raw []byte) (scheduledTask, bool) {
@@ -197,7 +251,7 @@ func scheduledTaskRunning() (bool, error) {
 		}
 		return false, err
 	}
-	records, err := csv.NewReader(strings.NewReader(string(out))).ReadAll()
+	records, err := csv.NewReader(strings.NewReader(scheduledTaskText(out))).ReadAll()
 	if err != nil || len(records) == 0 || len(records[0]) == 0 {
 		if err == nil {
 			err = errors.New("empty task state")
@@ -229,7 +283,7 @@ func scheduledTaskRunning() (bool, error) {
 func runSchtasks(args ...string) error {
 	out, err := schtasksCmd(args...).CombinedOutput()
 	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
+		if msg := strings.TrimSpace(scheduledTaskText(out)); msg != "" {
 			return fmt.Errorf("schtasks %s: %s: %w", args[0], msg, err)
 		}
 		return fmt.Errorf("schtasks %s: %w", args[0], err)
@@ -252,7 +306,7 @@ var scheduledTaskAbsent = func() bool {
 	if err != nil {
 		return false
 	}
-	r := csv.NewReader(strings.NewReader(string(out)))
+	r := csv.NewReader(strings.NewReader(scheduledTaskText(out)))
 	r.FieldsPerRecord = -1
 	records, err := r.ReadAll()
 	if err != nil {
@@ -278,10 +332,12 @@ func schtasksCmd(args ...string) *exec.Cmd {
 }
 
 func scheduledTaskNotFound(output []byte) bool {
-	s := strings.ToLower(string(output))
+	s := strings.ToLower(scheduledTaskText(output))
 	return strings.Contains(s, "cannot find") ||
 		strings.Contains(s, "does not exist") ||
-		strings.Contains(s, "not found")
+		strings.Contains(s, "not found") ||
+		strings.Contains(s, "找不到") ||
+		strings.Contains(s, "系統找不到")
 }
 
 var endProxyAutostartTask = func() error {
@@ -474,10 +530,6 @@ func rollbackScheduledTask(oldTask []byte, wasRunning bool) error {
 	}
 	path := f.Name()
 	defer os.Remove(path)
-	if !utf8.Valid(oldTask) && !strings.HasPrefix(string(oldTask), "\xff\xfe") {
-		_ = f.Close()
-		return errors.New("cannot restore task: schtasks output is not UTF-8")
-	}
 	u := utf16.Encode([]rune(scheduledTaskText(oldTask)))
 	buf := make([]byte, 0, 2+2*len(u))
 	buf = append(buf, 0xFF, 0xFE)

@@ -243,15 +243,15 @@ func TestRunInitAddCursorRulesSeeAddedTools(t *testing.T) {
 	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"principles", "context-mode"}}); code != 0 {
 		t.Fatalf("seed RunInit returned %d", code)
 	}
-	// A Tokless-written rule for a tool outside the selection must survive an additive run.
-	memory := filepath.Join(repo, ".cursor", "rules", "project-memory.mdc")
-	if err := os.WriteFile(memory, []byte(util.CursorProjectRuleContent(util.CursorProjectRuleSpecs()[5])), 0o644); err != nil {
+	// A user-written rule outside the selection must survive an additive run.
+	customRule := filepath.Join(repo, ".cursor", "rules", "custom-rule.mdc")
+	if err := os.WriteFile(customRule, []byte("---\ndescription: custom\n---\nkeep me\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"codegraph"}, Add: true}); code != 0 {
 		t.Fatalf("additive RunInit returned %d", code)
 	}
-	for _, name := range []string{"principles.mdc", "context-tools.mdc", "code-index.mdc", "project-memory.mdc"} {
+	for _, name := range []string{"context-tools.mdc", "code-index.mdc", "custom-rule.mdc"} {
 		if !util.Exists(filepath.Join(repo, ".cursor", "rules", name)) {
 			t.Errorf("missing Cursor rule %s", name)
 		}

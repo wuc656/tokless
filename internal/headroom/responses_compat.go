@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 )
 
@@ -16,6 +17,7 @@ func init() {
 	byokTransportFactory = func() http.RoundTripper {
 		return &responsesCompatTransport{inner: inner()}
 	}
+	defaultBYOKTransportPtr = reflect.ValueOf(byokTransportFactory).Pointer()
 }
 
 // responsesCompatTransport adapts OpenAI Responses API traffic for upstreams
@@ -126,6 +128,8 @@ type sseFixupBody struct {
 	injected    bool
 	accText     strings.Builder
 	itemID      string
+	outputIdx   int
+	readBuf     [32 * 1024]byte
 }
 
 func (b *sseFixupBody) Close() error {
@@ -144,10 +148,9 @@ func (b *sseFixupBody) Read(p []byte) (int, error) {
 			}
 			break
 		}
-		chunk := make([]byte, 32*1024)
-		n, err := b.inner.Read(chunk)
+		n, err := b.inner.Read(b.readBuf[:])
 		if n > 0 {
-			b.feed(chunk[:n])
+			b.feed(b.readBuf[:n])
 		}
 		if err != nil {
 			if len(b.acc) > 0 {
@@ -168,7 +171,8 @@ func (b *sseFixupBody) feed(chunk []byte) {
 			return
 		}
 		line := string(bytes.TrimRight(b.acc[:i], "\r"))
-		b.acc = append([]byte(nil), b.acc[i+1:]...)
+		n := copy(b.acc, b.acc[i+1:])
+		b.acc = b.acc[:n]
 		b.feedLine(line)
 	}
 }
@@ -202,13 +206,14 @@ func (b *sseFixupBody) transform(ev []string) {
 	typ, _ := data["type"].(string)
 	switch typ {
 	case "response.output_text.delta":
+		idx := intField(data, "output_index")
+		b.outputIdx = idx
 		if !b.sawItem && !b.injected {
 			b.injected = true
 			b.itemID = stringField(data, "item_id")
 			if b.itemID == "" {
 				b.itemID = "msg_compat"
 			}
-			idx := intField(data, "output_index")
 			b.emitItemAdded(idx, b.itemID)
 			b.emitContentPartAdded(idx, b.itemID)
 		}
@@ -246,7 +251,7 @@ func (b *sseFixupBody) transform(ev []string) {
 			}
 		}
 		if !b.sawItemDone && (b.accText.Len() > 0 || len(output) == 0) {
-			b.emitItemDone(b.accText.String())
+			b.emitItemDone(b.outputIdx, b.accText.String())
 		}
 		if resp != nil && len(output) == 0 {
 			resp["output"] = []any{b.messageItem("completed", b.accText.String())}
@@ -304,9 +309,9 @@ func (b *sseFixupBody) emitContentPartAdded(idx int, id string) {
 	})
 }
 
-func (b *sseFixupBody) emitItemDone(text string) {
+func (b *sseFixupBody) emitItemDone(idx int, text string) {
 	b.emitTyped(map[string]any{
-		"type": "response.output_item.done", "output_index": 0,
+		"type": "response.output_item.done", "output_index": idx,
 		"item": b.messageItem("completed", text),
 	})
 }

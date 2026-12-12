@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var frames = spinnerFrames()
@@ -263,16 +264,19 @@ func (p *Progress) Step(phase string, frac float64) {
 // VisibleLen counts the display width of s, skipping ANSI escape sequences.
 func VisibleLen(s string) int {
 	n := 0
-	for i := 0; i < len(s); i++ {
+	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
 			for i++; i < len(s); i++ {
 				c := s[i]
 				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+					i++
 					break
 				}
 			}
 			continue
 		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
 		n++
 	}
 	return n

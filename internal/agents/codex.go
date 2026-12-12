@@ -1111,9 +1111,16 @@ func removeCodexProxyLocked() bool {
 	return true
 }
 
+var codexSectionHeaderRe = regexp.MustCompile(`(?m)^[ \t]*\[`)
+
 func restoreCodexRootAssignmentLine(raw, key, line string) string {
+	end := len(raw)
+	if loc := codexSectionHeaderRe.FindStringIndex(raw); loc != nil {
+		end = loc[0]
+	}
+	root, rest := raw[:end], raw[end:]
 	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + regexp.QuoteMeta(key) + `|"` + regexp.QuoteMeta(key) + `"|'` + regexp.QuoteMeta(key) + `')[ \t]*=.*$`)
-	return re.ReplaceAllString(raw, line)
+	return re.ReplaceAllStringFunc(root, func(string) string { return line }) + rest
 }
 
 func codexProxySection(endpoint string, byok *openCodeBYOK) string {

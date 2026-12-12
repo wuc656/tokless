@@ -385,6 +385,33 @@ func removeOwnerInPath(path, cur, owner string) error {
 		}
 		return util.WriteFile(path, content)
 	}
+	if owner == "principles" && !strings.Contains(cur, "<!-- tokless:") {
+		ours := util.ToklessAgentBody([]string{owner}) + "\n"
+		if idx := strings.Index(cur, ours); idx >= 0 {
+			rest := strings.TrimRight(cur[:idx], "\n")
+			after := strings.TrimLeft(cur[idx+len(ours):], "\n")
+			firstLine, _, _ := strings.Cut(after, "\n")
+			if ownerOf(firstLine) == "" {
+				if rest != "" && after != "" {
+					rest += "\n\n" + after
+				} else if after != "" {
+					rest = after
+				} else if rest != "" {
+					rest += "\n"
+				}
+				if strings.TrimSpace(rest) == "" {
+					if agentPathIsCopilotProject(path) {
+						return agents.ClearCopilotProjectFile(path)
+					}
+					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+					return nil
+				}
+				return write(rest)
+			}
+		}
+	}
 	cleaned := stripLegacy(cur)
 	head, blocks, tail := fileParts(cleaned)
 	head = stripIndexPreamble(head)

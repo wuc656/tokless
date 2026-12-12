@@ -122,27 +122,39 @@ var (
 )
 
 func runRtkRewriteBinary(cmdLine string) (string, bool) {
-	rtkPath := util.ResolveRtkBin()
+	runRewrite := func(bin string) (string, bool, bool) {
+		cmd := exec.Command(bin, "rewrite", cmdLine)
+		util.PrepareSysProcAttr(cmd, true)
+		var stdout bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = io.Discard
+		err := cmd.Run()
+		if err != nil {
+			if cmd.ProcessState == nil {
+				return "", false, false // spawn failed
+			}
+			if cmd.ProcessState.ExitCode() != 3 {
+				return "", false, true
+			}
+		}
+		newCmd := strings.TrimSpace(stdout.String())
+		if newCmd == "" || newCmd == cmdLine {
+			return "", false, true
+		}
+		return newCmd, true, true
+	}
+
+	if fastBin := rtkWhich("rtk"); fastBin != "" {
+		if newCmd, changed, ran := runRewrite(fastBin); ran {
+			return newCmd, changed
+		}
+	}
+	rtkPath := rtkResolveBin()
 	if rtkPath == "" {
 		return "", false
 	}
-	cmd := exec.Command(rtkPath, "rewrite", cmdLine)
-	util.PrepareSysProcAttr(cmd, true)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	if err != nil {
-		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
-			return "", false
-		}
-	}
-
-	newCmd := strings.TrimSpace(stdout.String())
-	if newCmd == "" || newCmd == cmdLine {
-		return "", false
-	}
-	return newCmd, true
+	newCmd, changed, _ := runRewrite(rtkPath)
+	return newCmd, changed
 }
 
 func rtkRewrite(cmdLine string) (string, bool) {
@@ -164,7 +176,15 @@ func rtkRewrite(cmdLine string) (string, bool) {
 }
 
 func isPowerShellToolOrCmd(toolName, cmdLine string) bool {
-	return util.IsWin && (strings.EqualFold(toolName, "powershell") || strings.EqualFold(toolName, "pwsh") || strings.Contains(cmdLine, ";"))
+	if !util.IsWin {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "powershell", "pwsh", "run_in_terminal", "runterminalcommand":
+		return true
+	default:
+		return false
+	}
 }
 
 func stripWindowsExeSuffix(cmdLine string) (string, bool) {
@@ -690,6 +710,9 @@ var copilotRtkTracePath = filepath.Join(util.CopilotPathsResolved().Dir, "tokles
 func copilotRtkTrace(cmdLine string) {
 	t := time.Now().UTC().Format(time.RFC3339)
 	line := t + " | " + cmdLine + "\n"
+	if info, err := os.Stat(copilotRtkTracePath); err == nil && info.Size() > 512*1024 {
+		_ = os.Rename(copilotRtkTracePath, copilotRtkTracePath+".1")
+	}
 	f, err := os.OpenFile(copilotRtkTracePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
@@ -703,6 +726,7 @@ func RunRtkHookCopilot() int {
 	if err != nil || len(input) == 0 {
 		return 0
 	}
+	input = bytes.TrimPrefix(input, []byte{0xEF, 0xBB, 0xBF})
 
 	var req map[string]json.RawMessage
 	if err := json.Unmarshal(input, &req); err != nil {
@@ -744,7 +768,7 @@ func RunRtkHookCopilot() int {
 		}
 		effective := cmdLine
 		if changed {
-			effective = qualifyRtkForShell(newCmd, strings.EqualFold(toolName, "powershell"))
+			effective = qualifyRtkForShell(newCmd, isPowerShellToolOrCmd(toolName, cmdLine))
 			copilotRtkTrace(effective)
 		} else if commandUsesRtk(effective) {
 			copilotRtkTrace(effective)
@@ -786,7 +810,7 @@ func RunRtkHookCopilot() int {
 	}
 	effective := cmdLine
 	if changed {
-		effective = newCmd
+		effective = qualifyRtkForShell(newCmd, isPowerShellToolOrCmd(toolName, cmdLine))
 		copilotRtkTrace(effective)
 	} else if commandUsesRtk(effective) {
 		copilotRtkTrace(effective)
@@ -1011,7 +1035,7 @@ func copilotRtkPost(req map[string]json.RawMessage, snake bool) int {
 
 func copilotShellTool(name string) bool {
 	switch strings.ToLower(name) {
-	case "bash", "powershell", "shell", "runterminalcommand":
+	case "bash", "powershell", "shell", "runterminalcommand", "run_in_terminal":
 		return true
 	default:
 		return false

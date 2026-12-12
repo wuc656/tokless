@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,21 +19,7 @@ const (
 )
 
 func copilotVSCodeSettingsFile() string {
-	home := util.Home()
-	if util.IsWin {
-		if appdata := os.Getenv("APPDATA"); appdata != "" {
-			return filepath.Join(appdata, "Code", "User", "settings.json")
-		}
-		return filepath.Join(home, "AppData", "Roaming", "Code", "User", "settings.json")
-	}
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(home, "Library", "Application Support", "Code", "User", "settings.json")
-	}
-	config := os.Getenv("XDG_CONFIG_HOME")
-	if config == "" {
-		config = filepath.Join(home, ".config")
-	}
-	return filepath.Join(config, "Code", "User", "settings.json")
+	return filepath.Join(util.UserConfigDir(), "Code", "User", "settings.json")
 }
 
 // CopilotProxyPort is the dedicated VS Code OAuth proxy port.
@@ -70,11 +55,14 @@ func copilotNormalizeFenceBlock(block string) string {
 }
 
 const (
-	copilotVSCodeMarkerHead = "// --- tokless:headroom copilot begin"
-	copilotVSCodeMarkerFoot = "// --- tokless:headroom copilot end"
-	copilotVSCodeProxyKey   = "github.copilot.advanced.debug.overrideProxyUrl"
-	copilotVSCodeAuthKey    = "github.copilot.advanced.debug.overrideAuthType"
-	copilotVSCodeCAPIKey    = "github.copilot.advanced.debug.overrideCapiUrl"
+	copilotVSCodeMarkerHead           = "// --- tokless:headroom copilot begin"
+	copilotVSCodeMarkerFoot           = "// --- tokless:headroom copilot end"
+	copilotVSCodeProxyKey             = "github.copilot.advanced.debug.overrideProxyUrl"
+	copilotVSCodeAuthKey              = "github.copilot.advanced.debug.overrideAuthType"
+	copilotVSCodeCAPIKey              = "github.copilot.advanced.debug.overrideCapiUrl"
+	copilotVSCodeDefaultHarnessKey    = "chat.defaultToCopilotHarness"
+	copilotVSCodePreferHarnessKey     = "chat.editor.preferCopilotHarness"
+	copilotVSCodeLocalAgentEnabledKey = "chat.editor.localAgent.enabled"
 )
 
 func copilotVSCodeProxyURL() string {
@@ -155,6 +143,33 @@ func copilotVSCodeSpan(raw string) (start, end int, ok bool) {
 }
 
 func copilotVSCodeBlock(commaAdded bool) string {
+	return copilotVSCodeBlockFor("", commaAdded)
+}
+
+func copilotVSCodeBlockFor(outsideRaw string, commaAdded bool) string {
+	marker := copilotVSCodeMarkerHead
+	if commaAdded {
+		marker += " (comma-added)"
+	}
+	entries := []string{
+		"\t\"" + copilotVSCodeProxyKey + "\": \"" + copilotVSCodeProxyURL() + "\"",
+		"\t\"" + copilotVSCodeCAPIKey + "\": \"" + copilotVSCodeProxyURL() + "\"",
+	}
+	for _, kv := range [][2]string{
+		{copilotVSCodeDefaultHarnessKey, "false"},
+		{copilotVSCodePreferHarnessKey, "false"},
+		{copilotVSCodeLocalAgentEnabledKey, "true"},
+	} {
+		if !strings.Contains(outsideRaw, `"`+kv[0]+`"`) {
+			entries = append(entries, "\t\""+kv[0]+"\": "+kv[1])
+		}
+	}
+	return "\t" + marker + "\n" +
+		strings.Join(entries, ",\n") + "\n" +
+		"\t" + copilotVSCodeMarkerFoot
+}
+
+func copilotVSCodeLegacy2KeyBlock(commaAdded bool) string {
 	marker := copilotVSCodeMarkerHead
 	if commaAdded {
 		marker += " (comma-added)"
@@ -279,7 +294,29 @@ func copilotVSCodeCurrentManaged(raw string) bool {
 		return false
 	}
 	block := copilotNormalizeFenceBlock(raw[start:end])
-	return block == copilotVSCodeBlock(false)+"\n" || block == copilotVSCodeBlock(true)+"\n"
+	outside := raw[:start] + raw[end:]
+	if block == copilotVSCodeBlockFor(outside, false)+"\n" || block == copilotVSCodeBlockFor(outside, true)+"\n" {
+		return true
+	}
+	// Also accept any subset of harness keys actually present in outside in case the user added one later.
+	var present []string
+	for _, k := range []string{copilotVSCodeDefaultHarnessKey, copilotVSCodePreferHarnessKey, copilotVSCodeLocalAgentEnabledKey} {
+		if strings.Contains(outside, `"`+k+`"`) {
+			present = append(present, k)
+		}
+	}
+	for mask := 0; mask < (1 << len(present)); mask++ {
+		var simOutside string
+		for i, k := range present {
+			if mask&(1<<i) != 0 {
+				simOutside += `"` + k + `"`
+			}
+		}
+		if block == copilotVSCodeBlockFor(simOutside, false)+"\n" || block == copilotVSCodeBlockFor(simOutside, true)+"\n" {
+			return true
+		}
+	}
+	return false
 }
 
 func copilotVSCodeLegacyManaged(raw string) bool {
@@ -288,7 +325,8 @@ func copilotVSCodeLegacyManaged(raw string) bool {
 		return false
 	}
 	block := copilotNormalizeFenceBlock(raw[start:end])
-	return block == copilotVSCodeLegacyBlock(false)+"\n" || block == copilotVSCodeLegacyBlock(true)+"\n"
+	return block == copilotVSCodeLegacyBlock(false)+"\n" || block == copilotVSCodeLegacyBlock(true)+"\n" ||
+		block == copilotVSCodeLegacy2KeyBlock(false)+"\n" || block == copilotVSCodeLegacy2KeyBlock(true)+"\n"
 }
 
 func copilotVSCodeLegacyBlock(commaAdded bool) string {
@@ -745,7 +783,8 @@ func configureCopilotVSCodeSettingsLocked() (bool, error) {
 		if strings.Contains(block, "\r\n") {
 			lineSep = "\r\n"
 		}
-		replacement := copilotVSCodeBlock(strings.Contains(block, "(comma-added)")) + "\n"
+		outside := raw[:start] + raw[end:]
+		replacement := copilotVSCodeBlockFor(outside, strings.Contains(block, "(comma-added)")) + "\n"
 		next := raw[:start] + strings.ReplaceAll(replacement, "\n", lineSep) + raw[end:]
 		if util.TryParseJsonc(next) == nil {
 			return false, os.ErrInvalid
@@ -783,7 +822,7 @@ func configureCopilotVSCodeSettingsLocked() (bool, error) {
 	} else {
 		newline = ""
 	}
-	next := before + newline + strings.ReplaceAll(copilotVSCodeBlock(commaAdded), "\n", lineSep) + lineSep + raw[close:]
+	next := before + newline + strings.ReplaceAll(copilotVSCodeBlockFor(raw, commaAdded), "\n", lineSep) + lineSep + raw[close:]
 	if util.TryParseJsonc(next) == nil {
 		return false, os.ErrInvalid
 	}

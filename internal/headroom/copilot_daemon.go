@@ -63,6 +63,22 @@ func EnsureCopilotProxyUp() {
 	util.WithQuiet(func() { _ = StartCopilotProxy() })
 }
 
+func copilotChildEnv() []string {
+	env := headroomChildEnv()
+	defaults := [][2]string{
+		{"HEADROOM_BEACON", "off"},
+		{"DO_NOT_TRACK", "1"},
+		{"HEADROOM_ML_STAGE_DEADLINE_SECONDS", "2"},
+		{"HEADROOM_COMPRESSION_DEADLINE_MS", "4000"},
+	}
+	for _, kv := range defaults {
+		if _, ok := os.LookupEnv(kv[0]); !ok {
+			env = append(env, kv[0]+"="+kv[1])
+		}
+	}
+	return env
+}
+
 func StartCopilotProxy() error {
 	release, err := acquireProxyStartLock(proxyNow)
 	if err != nil {
@@ -91,7 +107,7 @@ func StartCopilotProxy() error {
 	defer log.Close()
 	cmd := exec.Command(bin, args...)
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.Env = headroomChildEnv()
+	cmd.Env = copilotChildEnv()
 	if err := proxySpawn(cmd); err != nil {
 		return fmt.Errorf("copilot proxy failed to start: %w", err)
 	}
@@ -105,10 +121,9 @@ func StartCopilotProxy() error {
 	if err := proxyWrite(pidFile, proxyOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start}); err != nil {
 		return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy ownership record: %w", err))
 	}
-	deadline := proxyNow().Add(proxyReadyTimeout)
+	deadline := proxyNow().Add(headroomProxyReadyTimeout)
 	for proxyNow().Before(deadline) {
-		current, identityErr := proxyIdentity(cmd.Process.Pid)
-		if identityErr != nil || current.Start != identity.Start || !current.matches(bin, args) {
+		if !pollProcessIdentity(cmd.Process.Pid, identity, bin, args) {
 			return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy identity changed during startup"))
 		}
 		if copilotProxyLiveProbe(proxyProbeTimeout) {
@@ -116,7 +131,7 @@ func StartCopilotProxy() error {
 		}
 		proxySleep(proxyPollInterval)
 	}
-	return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy did not become ready within %s — see %s", proxyReadyTimeout, logFile))
+	return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy did not become ready within %s — see %s", headroomProxyReadyTimeout, logFile))
 }
 
 func rollbackCopilotProxy(proc *os.Process, pidFile string, expected *processIdentityInfo, cause error) error {

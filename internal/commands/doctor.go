@@ -424,7 +424,15 @@ func doctorProxyPorts(reports []agentReport, mainRunning bool) []doctorPort {
 			}
 			if agents.CopilotVSCodeProxyApplicable() || agents.CopilotVSCodeProxyWired() {
 				vscodeURL := "http://127.0.0.1:" + strconv.Itoa(agents.CopilotProxyPort())
-				ports = append(ports, doctorPort{label: fmt.Sprintf("%d Copilot VS Code — %s", agents.CopilotProxyPort(), vscodeURL), url: vscodeURL, direct: []string{wiringStatus("VS Code wrapper", agents.CopilotVSCodeProxyWired())}})
+				direct := []string{wiringStatus("VS Code wrapper", agents.CopilotVSCodeProxyWired())}
+				if agents.CopilotVSCodeProxyWired() {
+					health := doctorHTTPHealth(vscodeURL + "/livez")
+					if !strings.Contains(health, "HTTP 2") {
+						health += " (check `headroom copilot-auth status` / `login`)"
+					}
+					direct = append(direct, health)
+				}
+				ports = append(ports, doctorPort{label: fmt.Sprintf("%d Copilot VS Code — %s", agents.CopilotProxyPort(), vscodeURL), url: vscodeURL, direct: direct})
 			}
 		}
 		if r.id == "grok" {
@@ -981,7 +989,7 @@ func doctorToolDependencies(tool *core.ToolManifest) []string {
 		}
 	}
 	if tool.Channel == core.ChannelUV {
-		if util.Which("python3") == "" && util.Which("python") == "" {
+		if util.Which("python3") == "" && util.Which("python") == "" && !util.Exists(util.HeadroomPathsResolved().Python) {
 			deps = append(deps, "Python missing")
 		} else {
 			deps = append(deps, "Python OK")

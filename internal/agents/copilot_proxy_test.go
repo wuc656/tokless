@@ -529,3 +529,58 @@ func fileModeCopilot(t *testing.T, path string) os.FileMode {
 	}
 	return info.Mode()
 }
+
+func TestCopilotVSCodeCurrentManagedToleratesUserAddedHarnessKey(t *testing.T) {
+	_ = copilotTestHome(t)
+
+	block := copilotVSCodeBlockFor("", true)
+	raw := "{\n\t\"chat.defaultToCopilotHarness\": true,\n" + block + "\n}\n"
+	if !copilotVSCodeCurrentManaged(raw) {
+		t.Fatalf("copilotVSCodeCurrentManaged() = false, want true when user added harness key outside marker")
+	}
+	path := copilotVSCodeSettingsFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := removeCopilotVSCode()
+	if err != nil || !removed {
+		t.Fatalf("removeCopilotVSCode() = (%v, %v), want (true, nil)", removed, err)
+	}
+}
+
+func TestCopilotVSCodeLegacy2KeyUpgradesTo5Key(t *testing.T) {
+	home := copilotTestHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".vscode", "extensions", "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := "{\n" + copilotVSCodeLegacy2KeyBlock(false) + "\n}\n"
+	if copilotVSCodeCurrentManaged(raw) {
+		t.Fatal("legacy 2-key block without outer harness keys must not be treated as current")
+	}
+	path := copilotVSCodeSettingsFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := configureCopilotVSCodeSettingsLocked()
+	if err != nil || !changed {
+		t.Fatalf("configureCopilotVSCodeSettingsLocked() = (%v, %v), want (true, nil)", changed, err)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(updated)
+	if !copilotVSCodeCurrentManaged(s) ||
+		!strings.Contains(s, copilotVSCodeDefaultHarnessKey) ||
+		!strings.Contains(s, copilotVSCodePreferHarnessKey) ||
+		!strings.Contains(s, copilotVSCodeLocalAgentEnabledKey) {
+		t.Fatalf("expected upgraded 5-key block, got:\n%s", updated)
+	}
+}

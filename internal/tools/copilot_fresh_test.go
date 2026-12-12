@@ -578,7 +578,8 @@ func TestCopilotDoctorWireUnwire(t *testing.T) {
 	}
 
 	// Test context-mode wire/verify when outside a project (not in a VS Code workspace)
-	agents.SetIdeProjectRoot(".")
+	agents.SetIdeProjectRoot(t.TempDir())
+	t.Cleanup(func() { agents.SetIdeProjectRoot("") })
 	if wire, ok := contextMode.WireFor["copilot"]; ok {
 		ran, err := wire(opts)
 		if err != nil {

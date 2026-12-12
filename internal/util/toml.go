@@ -302,9 +302,11 @@ func TomlBlockField(src, header, key string) string {
 // SetTomlTopKey sets/replaces a root-level string key, placed before any [section].
 func SetTomlTopKey(src, key, value string) string {
 	line := key + ` = "` + tomlEscapeStr(value) + `"`
+	end := tomlRootEnd(src)
+	root, rest := src[:end], src[end:]
 	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + escapeRe(key) + `|"` + escapeRe(key) + `"|'` + escapeRe(key) + `')[ \t]*=.*$`)
-	if re.MatchString(src) {
-		return re.ReplaceAllString(src, line)
+	if re.MatchString(root) {
+		return re.ReplaceAllStringFunc(root, func(string) string { return line }) + rest
 	}
 	if src == "" {
 		return line + "\n"
@@ -314,8 +316,9 @@ func SetTomlTopKey(src, key, value string) string {
 
 // GetTomlTopKey reads a root-level string key's value ("" if absent).
 func GetTomlTopKey(src, key string) string {
+	root := src[:tomlRootEnd(src)]
 	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + escapeRe(key) + `|"` + escapeRe(key) + `"|'` + escapeRe(key) + `')[ \t]*=[ \t]*"([^"]*)"`)
-	m := re.FindStringSubmatch(src)
+	m := re.FindStringSubmatch(root)
 	if m == nil {
 		return ""
 	}
@@ -324,6 +327,8 @@ func GetTomlTopKey(src, key string) string {
 
 // RemoveTomlTopKey deletes a root-level string key line. No-op if absent.
 func RemoveTomlTopKey(src, key string) string {
+	end := tomlRootEnd(src)
+	root, rest := src[:end], src[end:]
 	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + escapeRe(key) + `|"` + escapeRe(key) + `"|'` + escapeRe(key) + `')[ \t]*=.*\n?`)
-	return re.ReplaceAllString(src, "")
+	return re.ReplaceAllString(root, "") + rest
 }

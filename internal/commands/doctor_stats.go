@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -358,7 +359,24 @@ func doctorToolStats(projectDir string, isProject bool) map[string][]string {
 				if tool == "codegraph" {
 					args = []string{"status", "--json", projectDir}
 				}
-				out, err := runDoctorCommand(bin, args...)
+				var out string
+				var err error
+				if tool == "codegraph" {
+					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+					cmdBin, cmdArgs := bin, args
+					if util.IsWin && (strings.HasSuffix(strings.ToLower(bin), ".cmd") || strings.HasSuffix(strings.ToLower(bin), ".bat")) {
+						cmdBin = "cmd"
+						cmdArgs = append([]string{"/c", bin}, args...)
+					}
+					res := util.Run(cmdBin, cmdArgs, util.RunOptions{Capture: true, Ctx: ctx})
+					cancel()
+					out = strings.TrimSpace(res.Stdout)
+					if res.Code != 0 {
+						err = fmt.Errorf("exit %d", res.Code)
+					}
+				} else {
+					out, err = runDoctorCommand(bin, args...)
+				}
 				if err != nil {
 					rows = []string{statusInfo("unavailable")}
 				} else {
@@ -386,10 +404,10 @@ func contextModeStats(home string) []string {
 		root = filepath.Join(v, "context-mode")
 	}
 	rows := []string{contextModeStoreStats(home)}
-	if side := contextModeSidecarStats(filepath.Join(root, "sessions")); side != "" {
-		rows = append(rows, strings.Split(side, " | ")...)
-	} else if v2Rows := contextModeV2SQLiteStats(home); len(v2Rows) > 0 {
+	if v2Rows := contextModeV2SQLiteStats(home); len(v2Rows) > 0 {
 		rows = append(rows, v2Rows...)
+	} else if side := contextModeSidecarStats(filepath.Join(root, "sessions")); side != "" {
+		rows = append(rows, strings.Split(side, " | ")...)
 	}
 	return rows
 }
@@ -412,7 +430,13 @@ func contextModeV2SQLiteStats(home string) []string {
 	if !util.Exists(projectsDir) {
 		return nil
 	}
-	nodeBin := util.ResolveNodeBinary()
+	nodeBin := ""
+	if rt, err := util.ResolveContextMode(); err == nil && rt.Node != "" {
+		nodeBin = rt.Node
+	}
+	if nodeBin == "" {
+		nodeBin = util.ResolveNodeBinary()
+	}
 	if nodeBin == "" {
 		return nil
 	}
@@ -568,7 +592,7 @@ func headroomStatsSummary() []string {
 	}
 	rows := headroomStatsRows(raw, perfRaw)
 	if !util.IsRunningInTest() {
-		if extra := fetchHeadroomHealthRow("http://127.0.0.1:8787/stats"); extra != "" {
+		if extra := fetchHeadroomHealthRow(util.HeadroomProxyURL() + "/stats"); extra != "" {
 			rows = append(rows, extra)
 		}
 	}
@@ -585,12 +609,11 @@ func fetchHeadroomHealthRow(url string) string {
 	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
-	var buf [256 * 1024]byte
-	n, _ := resp.Body.Read(buf[:])
-	if n == 0 {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil || len(body) == 0 {
 		return ""
 	}
-	return headroomRecentHealthRow(string(buf[:n]))
+	return headroomRecentHealthRow(string(body))
 }
 
 func headroomRecentHealthRow(statsJSON string) string {

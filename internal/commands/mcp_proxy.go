@@ -732,7 +732,11 @@ func scrubHiddenToolNames(tool json.RawMessage, ownName string, hidden []string)
 func scrubJSONStrings(node any, re *regexp.Regexp, ownName string) any {
 	switch v := node.(type) {
 	case string:
-		return re.ReplaceAllString(v, "the memory system")
+		if !re.MatchString(v) {
+			return v
+		}
+		cleaned := re.ReplaceAllString(v, "")
+		return strings.TrimSpace(strings.Join(strings.Fields(cleaned), " "))
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for key, val := range v {

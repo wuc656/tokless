@@ -113,3 +113,11 @@ func processGone(proc *os.Process) bool {
 	err := proc.Signal(syscall.Signal(0))
 	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
 }
+
+func identifyProcessFingerprint(pid int) (string, string, error) {
+	info, err := identifyProcess(pid)
+	if err != nil {
+		return "", "", err
+	}
+	return info.Executable, info.Start, nil
+}

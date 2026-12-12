@@ -70,6 +70,17 @@ func getProcessExecutableAndStart(pid int) (string, string, error) {
 	return exe, start, nil
 }
 
+func identifyProcessFingerprint(pid int) (string, string, error) {
+	exe, start, err := getProcessExecutableAndStart(pid)
+	if err != nil {
+		return "", "", err
+	}
+	if abs, absErr := filepath.Abs(exe); absErr == nil {
+		exe = abs
+	}
+	return exe, start, nil
+}
+
 func identifyProcess(pid int) (processIdentityInfo, error) {
 	// First, obtain accurate executable path and process creation time via native Win32 API.
 	// This works across UAC integrity levels without requiring administrator privileges.

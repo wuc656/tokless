@@ -64,3 +64,11 @@ func processGone(proc *os.Process) bool {
 	_, err := identifyProcess(proc.Pid)
 	return os.IsNotExist(err)
 }
+
+func identifyProcessFingerprint(pid int) (string, string, error) {
+	info, err := identifyProcess(pid)
+	if err != nil {
+		return "", "", err
+	}
+	return info.Executable, info.Start, nil
+}

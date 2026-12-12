@@ -69,9 +69,10 @@ func TestBYOKGatewayRebuildOnLateRouteChange(t *testing.T) {
 	defer upstreamA.Close()
 	upstreamB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hitsB.Add(1); w.WriteHeader(http.StatusOK) }))
 	defer upstreamB.Close()
+	origTransport := byokTransportFactory
 	byokTransportFactory = func() http.RoundTripper { return &http.Transport{Proxy: nil} }
 	defer func() {
-		byokTransportFactory = func() http.RoundTripper { return &http.Transport{DialContext: safeDialContext, Proxy: nil} }
+		byokTransportFactory = origTransport
 	}()
 	tokenA, err := util.NewRoutingToken()
 	if err != nil {
@@ -246,11 +247,12 @@ func TestBYOKGatewayRoutesExplicitProtocolAndRejectsUnknown(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(upstreamA.Certificate())
 	pool.AddCert(upstreamB.Certificate())
+	origTransport := byokTransportFactory
 	byokTransportFactory = func() http.RoundTripper {
 		return &http.Transport{DialContext: (&http.Transport{}).DialContext, TLSClientConfig: &tls.Config{RootCAs: pool}}
 	}
 	defer func() {
-		byokTransportFactory = func() http.RoundTripper { return &http.Transport{DialContext: safeDialContext, Proxy: nil} }
+		byokTransportFactory = origTransport
 	}()
 	if err := SaveBYOKRoutes([]BYOKRoute{
 		{ID: "openai-a", Token: "token-a", Protocol: "openai-chat", Upstream: upstreamA.URL},
@@ -326,11 +328,12 @@ func TestBYOKGatewayEndToEndWithV1Upstream(t *testing.T) {
 	defer upstream.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(upstream.Certificate())
+	origTransport := byokTransportFactory
 	byokTransportFactory = func() http.RoundTripper {
 		return &http.Transport{DialContext: (&http.Transport{}).DialContext, TLSClientConfig: &tls.Config{RootCAs: pool}}
 	}
 	defer func() {
-		byokTransportFactory = func() http.RoundTripper { return &http.Transport{DialContext: safeDialContext, Proxy: nil} }
+		byokTransportFactory = origTransport
 	}()
 	if err := SaveBYOKRoutes([]BYOKRoute{
 		{ID: "custom-provider", Token: "token-custom", Protocol: "openai-chat", Upstream: upstream.URL + "/api"},
@@ -386,11 +389,12 @@ func TestBYOKGatewayCoordinatorAuthorizationRejectsUncommittedRoute(t *testing.T
 	defer upstream.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(upstream.Certificate())
+	origTransport := byokTransportFactory
 	byokTransportFactory = func() http.RoundTripper {
 		return &http.Transport{DialContext: (&http.Transport{}).DialContext, TLSClientConfig: &tls.Config{RootCAs: pool}}
 	}
 	defer func() {
-		byokTransportFactory = func() http.RoundTripper { return &http.Transport{DialContext: safeDialContext, Proxy: nil} }
+		byokTransportFactory = origTransport
 	}()
 	if err := SaveBYOKRoutes([]BYOKRoute{
 		{ID: "opencode:custom", Token: "test-token", Protocol: "openai-chat", Upstream: upstream.URL},
@@ -1101,5 +1105,25 @@ func TestByokGatewayOwnedRejectsTamperedStartFingerprint(t *testing.T) {
 	}
 	if _, owned := byokGatewayOwned(); owned {
 		t.Fatal("stale start fingerprint must not verify as owned")
+	}
+}
+
+func TestGetBYOKTransportInvalidatesOnFactoryChange(t *testing.T) {
+	if a, b := getBYOKTransport(), getBYOKTransport(); a != b {
+		t.Fatalf("default getBYOKTransport() did not cache transport: %p != %p", a, b)
+	}
+
+	orig := byokTransportFactory
+	t.Cleanup(func() { byokTransportFactory = orig })
+
+	t1 := &http.Transport{}
+	t2 := &http.Transport{}
+	byokTransportFactory = func() http.RoundTripper { return t1 }
+	if got := getBYOKTransport(); got != t1 {
+		t.Fatalf("first getBYOKTransport() != t1")
+	}
+	byokTransportFactory = func() http.RoundTripper { return t2 }
+	if got := getBYOKTransport(); got != t2 {
+		t.Fatalf("second getBYOKTransport() returned stale transport instead of t2")
 	}
 }

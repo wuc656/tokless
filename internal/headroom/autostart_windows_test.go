@@ -312,3 +312,28 @@ func TestScheduledTaskEnabledReadsSettings(t *testing.T) {
 		t.Fatal("Enabled=false must count as disabled")
 	}
 }
+
+func TestScheduledTaskCP950Handling(t *testing.T) {
+	cp950NotFound := []byte{0xA7, 0xE4, 0xA4, 0xA3, 0xA8, 0xEC}
+	if got := decodeCodePage(950, cp950NotFound); got != "找不到" {
+		t.Fatalf("decodeCodePage(950, cp950NotFound) = %q, want %q", got, "找不到")
+	}
+	if windowsACP() == 950 && !scheduledTaskNotFound(cp950NotFound) {
+		t.Fatalf("scheduledTaskNotFound(cp950) = false on CP950 host, want true")
+	}
+	if !scheduledTaskNotFound([]byte("錯誤: 系統找不到指定的檔案。")) {
+		t.Fatalf("scheduledTaskNotFound(utf8) = false, want true")
+	}
+
+	origQuery := queryScheduledTaskState
+	t.Cleanup(func() {
+		queryScheduledTaskState = origQuery
+	})
+	queryScheduledTaskState = func() ([]byte, error) {
+		return []byte("找不到"), errors.New("exit 1")
+	}
+	running, err := scheduledTaskRunning()
+	if err != nil || running {
+		t.Fatalf("scheduledTaskRunning(utf8 not found) = (%v, %v), want (false, nil)", running, err)
+	}
+}

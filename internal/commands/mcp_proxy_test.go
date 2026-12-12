@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -638,7 +639,7 @@ func TestScrubPrefixProtectionDoesNotMatchLongerName(t *testing.T) {
 	if strings.Contains(raw, "ctx_execute_file") {
 		t.Fatalf("prefix protection failed: ctx_execute_file leaked into ctx_execute output: %s", raw)
 	}
-	if !strings.Contains(raw, "Call the memory system internally") {
+	if !strings.Contains(raw, "Call internally") {
 		t.Fatalf("ctx_execute_file in description not scrubbed: %s", raw)
 	}
 	var parsed map[string]any
@@ -1025,5 +1026,14 @@ func TestContextModeBoundedMcpCompactsLongDescriptions(t *testing.T) {
 	}
 	if !strings.Contains(filtered, "Short description.") {
 		t.Fatalf("short ctx_search description should remain intact: %s", filtered)
+	}
+}
+
+func TestScrubJSONStringsPreservesUntouchedMultiline(t *testing.T) {
+	re := regexp.MustCompile(`\bsecret_tool\b`)
+	input := "line one\nline two\n\tindented"
+	got := scrubJSONStrings(input, re, "secret_tool")
+	if got != input {
+		t.Fatalf("scrubJSONStrings modified untouched multiline string: got %q, want %q", got, input)
 	}
 }

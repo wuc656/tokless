@@ -1,9 +1,12 @@
 package main
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
 func TestIsSessionBootArg(t *testing.T) {
@@ -125,5 +128,42 @@ func TestRunProxyCliAutostartRejectsBadArgs(t *testing.T) {
 		if got := runProxyCli(argv); got != 2 {
 			t.Errorf("runProxyCli(%v) = %d, want 2", argv, got)
 		}
+	}
+}
+
+func TestRtkHookAgyTriggersSessionBootWithoutRegistry(t *testing.T) {
+	origArgs := os.Args
+	origAsync := ensureSessionBootAsync
+	origSync := ensureSessionBoot
+	origRegAgents := registerAgents
+	origRegTools := registerTools
+	t.Cleanup(func() {
+		os.Args = origArgs
+		ensureSessionBootAsync = origAsync
+		ensureSessionBoot = origSync
+		registerAgents = origRegAgents
+		registerTools = origRegTools
+	})
+	registerAgents = func() { t.Fatal("unexpected registerAgents on rtk-hook agy") }
+	registerTools = func() { t.Fatal("unexpected registerTools on rtk-hook agy") }
+
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	// Enable proxy routing in isolated home so ensureSessionBootAsync fires.
+	if err := util.SetProxyRoutingEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+
+	asyncCalls := 0
+	ensureSessionBootAsync = func() { asyncCalls++ }
+	ensureSessionBoot = func() error { t.Fatal("unexpected sync ensureSessionBoot on rtk-hook agy"); return nil }
+
+	os.Args = []string{"tokless", "rtk-hook", "agy"}
+	if code := run(); code != 0 {
+		t.Fatalf("run() = %d, want 0", code)
+	}
+	if asyncCalls != 1 {
+		t.Fatalf("ensureSessionBootAsync calls = %d, want 1", asyncCalls)
 	}
 }

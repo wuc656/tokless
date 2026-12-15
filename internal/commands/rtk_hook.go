@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -122,6 +123,11 @@ var (
 )
 
 func runRtkRewriteBinary(cmdLine string) (string, bool) {
+	newCmd, changed, _ := runRtkRewriteBinaryWithBin(cmdLine)
+	return newCmd, changed
+}
+
+func runRtkRewriteBinaryWithBin(cmdLine string) (string, bool, string) {
 	runRewrite := func(bin string) (string, bool, bool) {
 		cmd := exec.Command(bin, "rewrite", cmdLine)
 		util.PrepareSysProcAttr(cmd, true)
@@ -146,33 +152,46 @@ func runRtkRewriteBinary(cmdLine string) (string, bool) {
 
 	if fastBin := rtkWhich("rtk"); fastBin != "" {
 		if newCmd, changed, ran := runRewrite(fastBin); ran {
-			return newCmd, changed
+			return newCmd, changed, fastBin
 		}
 	}
 	rtkPath := rtkResolveBin()
 	if rtkPath == "" {
-		return "", false
+		return "", false, ""
 	}
 	newCmd, changed, _ := runRewrite(rtkPath)
-	return newCmd, changed
+	return newCmd, changed, rtkPath
 }
 
 func rtkRewrite(cmdLine string) (string, bool) {
-	if cmdLine == "" || rtkUnsafeFind(cmdLine) || hasShellPipe(cmdLine) {
-		return "", false
+	newCmd, changed, _ := rtkRewriteWithBin(cmdLine)
+	return newCmd, changed
+}
+
+func rtkRewriteDirectWithBin(cmdLine string) (string, bool, string) {
+	if reflect.ValueOf(rtkRewriteDirect).Pointer() == reflect.ValueOf(runRtkRewriteBinary).Pointer() {
+		return runRtkRewriteBinaryWithBin(cmdLine)
 	}
-	if newCmd, changed := rtkRewriteDirect(cmdLine); changed {
-		return newCmd, true
+	newCmd, changed := rtkRewriteDirect(cmdLine)
+	return newCmd, changed, ""
+}
+
+func rtkRewriteWithBin(cmdLine string) (string, bool, string) {
+	if cmdLine == "" || rtkUnsafeFind(cmdLine) || hasShellPipe(cmdLine) {
+		return "", false, ""
+	}
+	if newCmd, changed, bin := rtkRewriteDirectWithBin(cmdLine); changed {
+		return newCmd, true, bin
 	}
 	if norm, ok := stripWindowsExeSuffix(cmdLine); ok {
-		if newCmd, changed := rtkRewriteDirect(norm); changed {
-			return newCmd, true
+		if newCmd, changed, bin := rtkRewriteDirectWithBin(norm); changed {
+			return newCmd, true, bin
 		}
 	}
-	if newCmd, changed := rtkRewritePowerShellWrapper(cmdLine); changed {
-		return newCmd, true
+	if newCmd, changed, bin := rtkRewritePowerShellWrapperWithBin(cmdLine); changed {
+		return newCmd, true, bin
 	}
-	return rtkRewriteCmdWrapper(cmdLine)
+	return rtkRewriteCmdWrapperWithBin(cmdLine)
 }
 
 func isPowerShellToolOrCmd(toolName, cmdLine string) bool {
@@ -250,11 +269,17 @@ func stripWindowsExeSuffix(cmdLine string) (string, bool) {
 	return out.String(), true
 }
 
-func qualifyRtkForShell(cmdLine string, powershell bool) string {
+func qualifyRtkForShell(cmdLine string, powershell bool, resolvedBin ...string) string {
 	if cmdLine == "" || rtkWhich("rtk") != "" {
 		return cmdLine
 	}
-	bin := rtkResolveBin()
+	bin := ""
+	if len(resolvedBin) > 0 {
+		bin = resolvedBin[0]
+	}
+	if bin == "" {
+		bin = rtkResolveBin()
+	}
 	if bin == "" {
 		return cmdLine
 	}
@@ -372,9 +397,14 @@ func qualifyPowerShellWrapper(cmdLine, bin string) (string, bool) {
 // rtkRewriteCmdWrapper unwraps single-command `cmd /c "..."` / `cmd.exe /d /s /c "..."`
 // invocations on Windows so cmd-wrapped agent commands benefit from RTK compression.
 func rtkRewriteCmdWrapper(cmdLine string) (string, bool) {
+	out, changed, _ := rtkRewriteCmdWrapperWithBin(cmdLine)
+	return out, changed
+}
+
+func rtkRewriteCmdWrapperWithBin(cmdLine string) (string, bool, string) {
 	trimmed := strings.TrimSpace(cmdLine)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
-		return "", false
+		return "", false, ""
 	}
 	pos := 0
 	nextTok := func() (tok string, ok bool) {
@@ -393,19 +423,19 @@ func rtkRewriteCmdWrapper(cmdLine string) (string, bool) {
 
 	bin, ok := nextTok()
 	if !ok {
-		return "", false
+		return "", false, ""
 	}
 	switch strings.ToLower(bin) {
 	case "cmd", "cmd.exe":
 	default:
-		return "", false
+		return "", false, ""
 	}
 
 	foundC := false
 	for {
 		tok, ok := nextTok()
 		if !ok {
-			return "", false
+			return "", false, ""
 		}
 		switch strings.ToLower(tok) {
 		case "/d", "/s", "/q":
@@ -413,7 +443,7 @@ func rtkRewriteCmdWrapper(cmdLine string) (string, bool) {
 		case "/c":
 			foundC = true
 		default:
-			return "", false
+			return "", false, ""
 		}
 		if foundC {
 			break
@@ -424,25 +454,30 @@ func rtkRewriteCmdWrapper(cmdLine string) (string, bool) {
 		pos++
 	}
 	if pos >= len(trimmed) || trimmed[pos] != '"' || len(trimmed)-pos < 2 || trimmed[len(trimmed)-1] != '"' {
-		return "", false
+		return "", false, ""
 	}
 	inner := trimmed[pos+1 : len(trimmed)-1]
 	if inner == "" || strings.ContainsAny(inner, `"%!^`) {
-		return "", false
+		return "", false, ""
 	}
-	rewritten, changed := rtkRewrite(inner)
+	rewritten, changed, bin := rtkRewriteWithBin(inner)
 	if !changed || strings.IndexByte(rewritten, '"') >= 0 {
-		return "", false
+		return "", false, ""
 	}
-	return trimmed[:pos+1] + rewritten + `"`, true
+	return trimmed[:pos+1] + rewritten + `"`, true, bin
 }
 
 // rtkRewritePowerShellWrapper unwraps single-command `pwsh`/`powershell -Command "..."`
 // invocations so Windows agent commands still benefit from RTK output compression.
 func rtkRewritePowerShellWrapper(cmdLine string) (string, bool) {
+	out, changed, _ := rtkRewritePowerShellWrapperWithBin(cmdLine)
+	return out, changed
+}
+
+func rtkRewritePowerShellWrapperWithBin(cmdLine string) (string, bool, string) {
 	trimmed := strings.TrimSpace(cmdLine)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
-		return "", false
+		return "", false, ""
 	}
 	pos := 0
 	nextTok := func() (tok string, start int, ok bool) {
@@ -461,32 +496,32 @@ func rtkRewritePowerShellWrapper(cmdLine string) (string, bool) {
 
 	bin, _, ok := nextTok()
 	if !ok {
-		return "", false
+		return "", false, ""
 	}
 	switch strings.ToLower(bin) {
 	case "pwsh", "pwsh.exe", "powershell", "powershell.exe":
 	default:
-		return "", false
+		return "", false, ""
 	}
 
 	foundCmdFlag := false
 	for {
 		tok, _, ok := nextTok()
 		if !ok {
-			return "", false
+			return "", false, ""
 		}
 		switch strings.ToLower(tok) {
 		case "-noprofile", "-noninteractive", "-nologo":
 			continue
 		case "-executionpolicy":
 			if _, _, ok := nextTok(); !ok {
-				return "", false
+				return "", false, ""
 			}
 			continue
 		case "-command", "-c":
 			foundCmdFlag = true
 		default:
-			return "", false
+			return "", false, ""
 		}
 		if foundCmdFlag {
 			break
@@ -497,28 +532,28 @@ func rtkRewritePowerShellWrapper(cmdLine string) (string, bool) {
 		pos++
 	}
 	if pos >= len(trimmed) {
-		return "", false
+		return "", false, ""
 	}
 	quote := trimmed[pos]
 	if quote != '"' && quote != '\'' {
-		return "", false
+		return "", false, ""
 	}
 	if len(trimmed)-pos < 2 || trimmed[len(trimmed)-1] != quote {
-		return "", false
+		return "", false, ""
 	}
 	inner := trimmed[pos+1 : len(trimmed)-1]
 	if inner == "" || strings.IndexByte(inner, quote) >= 0 {
-		return "", false
+		return "", false, ""
 	}
 	if quote == '"' && strings.ContainsAny(inner, "$`") {
-		return "", false
+		return "", false, ""
 	}
 
-	rewritten, changed := rtkRewrite(inner)
+	rewritten, changed, bin := rtkRewriteWithBin(inner)
 	if !changed || strings.IndexByte(rewritten, quote) >= 0 {
-		return "", false
+		return "", false, ""
 	}
-	return trimmed[:pos+1] + rewritten + string(quote), true
+	return trimmed[:pos+1] + rewritten + string(quote), true, bin
 }
 
 func hasShellPipe(line string) bool {
@@ -571,8 +606,8 @@ func RunRtkHook() int {
 	}
 
 	finalCmd := cmdLine
-	if newCmd, changed := rtkRewrite(cmdLine); changed {
-		finalCmd = qualifyRtkForShell(newCmd, util.IsWin)
+	if newCmd, changed, resolvedBin := rtkRewriteWithBin(cmdLine); changed {
+		finalCmd = qualifyRtkForShell(newCmd, util.IsWin, resolvedBin)
 	}
 	if finalCmd == cmdLine && !commandUsesRtk(cmdLine) {
 		return 0

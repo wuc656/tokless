@@ -63,10 +63,11 @@ func EnsureCopilotProxyUp() {
 	util.WithQuiet(func() { _ = StartCopilotProxy() })
 }
 
-func copilotChildEnv() []string {
+func headroomChildEnvWithDefaults() []string {
 	env := headroomChildEnv()
 	defaults := [][2]string{
 		{"HEADROOM_BEACON", "off"},
+		{"HEADROOM_UPDATE_CHECK", "off"},
 		{"DO_NOT_TRACK", "1"},
 		{"HEADROOM_ML_STAGE_DEADLINE_SECONDS", "2"},
 		{"HEADROOM_COMPRESSION_DEADLINE_MS", "4000"},
@@ -77,6 +78,10 @@ func copilotChildEnv() []string {
 		}
 	}
 	return env
+}
+
+func copilotChildEnv() []string {
+	return headroomChildEnvWithDefaults()
 }
 
 func StartCopilotProxy() error {

@@ -1630,3 +1630,35 @@ func TestCopilotRtkTraceTestIsolation(t *testing.T) {
 		t.Fatalf("trace log %q missing command: %q", wantPath, string(data))
 	}
 }
+
+func TestRunRtkHookSingleResolveBinOffPath(t *testing.T) {
+	origWhich, origResolve, origDirect := rtkWhich, rtkResolveBin, rtkRewriteDirect
+	t.Cleanup(func() {
+		rtkWhich, rtkResolveBin, rtkRewriteDirect = origWhich, origResolve, origDirect
+	})
+
+	stub := filepath.Join(t.TempDir(), "rtk-stub")
+	script := "#!/bin/sh\necho \"rtk git status\"\n"
+	if runtime.GOOS == "windows" {
+		stub += ".cmd"
+		script = "@echo rtk git status\r\n"
+	}
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rtkWhich = func(string) string { return "" }
+	resolveCalls := 0
+	rtkResolveBin = func() string {
+		resolveCalls++
+		return stub
+	}
+
+	out, changed, bin := rtkRewriteWithBin("git status")
+	if !changed || bin != stub {
+		t.Fatalf("rtkRewriteWithBin = (%q, %v, %q), want changed=true bin=%q", out, changed, bin, stub)
+	}
+	_ = qualifyRtkForShell(out, true, bin)
+	if resolveCalls != 1 {
+		t.Fatalf("rtkResolveBin calls = %d, want 1", resolveCalls)
+	}
+}

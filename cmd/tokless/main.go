@@ -245,7 +245,7 @@ func proxyHelpText() string {
 		"  If you edit a managed setting, down refuses to overwrite it.\n\n" +
 		"  down --agents <list> leaves shared Headroom running for other agents.\n" +
 		util.C.Bold("Flags:") + "\n" +
-		"  --agents <list>    Limit to: claude,opencode,opencode2,codex,omp,kilo,pi,droid,grok,copilot,cline,cursor,antigravity,amp,kimi,dsh,zcode (default: all; --agent alias)\n" +
+		"  --agents <list>    Limit to: claude,opencode,opencode2,codex,omp,kilo,pi,droid,grok,copilot,cline,cursor,antigravity,kimi,dsh,zcode (default: all; --agent alias)\n" +
 		"  --dry-run          Show what would be wired without changing anything\n" +
 		"  --help             Show this help\n"
 }
@@ -307,9 +307,44 @@ func main() {
 }
 
 func run() int {
+	ensureProcessPath()
+	if len(os.Args) >= 3 && os.Args[1] == "run-mcp" {
+		return commands.RunMcp(os.Args[2:])
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "rtk-rewrite" {
+		return commands.RunRtkRewrite()
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "rtk-hook" {
+		if util.ProxyRoutingEnabled() {
+			ensureSessionBootAsync()
+		}
+		switch os.Args[2] {
+		case "agy":
+			return commands.RunRtkHook()
+		case "codex", "claude", "omp", "zcode":
+			return commands.RunRtkHookCodex()
+		case "dsh":
+			return commands.RunRtkHookDsh()
+		case "copilot":
+			return commands.RunRtkHookCopilot()
+		case "droid":
+			return commands.RunRtkHookDroid()
+		case "cline":
+			return commands.RunRtkHookCline()
+		case "grok":
+			return commands.RunRtkHookGrok()
+		case "cursor":
+			return commands.RunRtkHookCursor()
+		}
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "agy-hook" && os.Args[2] == "codegraph-index" {
+		if util.ProxyRoutingEnabled() {
+			ensureSessionBoot()
+		}
+		return commands.RunCodegraphIndexHook()
+	}
 	registerAgents()
 	registerTools()
-	ensureProcessPath()
 	if len(os.Args) >= 2 && os.Args[1] == "__proxy-ensure" {
 		if !util.ProxyRoutingEnabled() {
 			return 1
@@ -366,32 +401,6 @@ func run() int {
 			ensureSessionBoot()
 		}
 	}
-	if len(os.Args) >= 3 && os.Args[1] == "run-mcp" {
-		return commands.RunMcp(os.Args[2:])
-	}
-	if len(os.Args) >= 3 && os.Args[1] == "rtk-rewrite" {
-		return commands.RunRtkRewrite()
-	}
-	if len(os.Args) >= 3 && os.Args[1] == "rtk-hook" {
-		switch os.Args[2] {
-		case "agy":
-			return commands.RunRtkHook()
-		case "codex", "claude", "omp", "zcode":
-			return commands.RunRtkHookCodex()
-		case "dsh":
-			return commands.RunRtkHookDsh()
-		case "copilot":
-			return commands.RunRtkHookCopilot()
-		case "droid":
-			return commands.RunRtkHookDroid()
-		case "cline":
-			return commands.RunRtkHookCline()
-		case "grok":
-			return commands.RunRtkHookGrok()
-		case "cursor":
-			return commands.RunRtkHookCursor()
-		}
-	}
 	if len(os.Args) >= 3 && os.Args[1] == "grok-hook" && os.Args[2] == "session-start" {
 		return commands.RunGrokSessionStartHook()
 	}
@@ -400,9 +409,6 @@ func run() int {
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "codex-perm" && os.Args[2] == "codex" {
 		return commands.RunCodexPermHook()
-	}
-	if len(os.Args) >= 3 && os.Args[1] == "agy-hook" && os.Args[2] == "codegraph-index" {
-		return commands.RunCodegraphIndexHook()
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "cursor-hook" && os.Args[2] == "codegraph-index" {
 		return commands.RunCodegraphIndexHook()

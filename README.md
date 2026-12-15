@@ -115,7 +115,7 @@ Upstream those two expose **12 tools**. Tokless spawns each server through a bou
 Tools
 ├── CodeGraph · 1/1
 │   └── codegraph_explore
-└── Context Mode · 6/11
+└── Context Mode · 4/4 core tools (v2)
     ├── ctx_execute
     ├── ctx_batch_execute
     ├── ctx_execute_file
@@ -151,6 +151,7 @@ tokless index                     # build this project's codegraph index
 
 tokless disable --agents claude   # unwire harnesses (keep installed tools)
 tokless disable --uninstall       # unwire + remove installed binaries
+tokless remove                    # unwire + remove tools (--clean removes caches/indexes)
 tokless uninstall                 # same as disable --uninstall
 tokless proxy up | down | status  # headroom proxy (accepts --agents)
 tokless proxy autostart on | off  # start headroom at login (default: on)

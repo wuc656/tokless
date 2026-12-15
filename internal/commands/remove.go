@@ -86,6 +86,11 @@ func defaultRemoveOps() removeOps {
 			if isTest {
 				return nil
 			}
+			for _, pkg := range pkgs {
+				if util.BunGlobalInstalled(pkg) {
+					_ = util.BunGlobalRemove(pkg)
+				}
+			}
 			npm := util.ResolveNpmBinary()
 			if npm == "" {
 				return nil

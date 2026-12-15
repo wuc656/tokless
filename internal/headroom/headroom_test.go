@@ -20,13 +20,13 @@ func TestHeadroomInstallArgsAndNativeRisk(t *testing.T) {
 	if got, want := headroomPythonInstallArgs(), []string{"python", "install", "3.13"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Python install args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(false), []string{"tool", "install", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(false), []string{"tool", "install", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy,code]"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("install args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(true), []string{"tool", "install", "--upgrade", "--force", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(true), []string{"tool", "install", "--upgrade", "--force", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy,code]"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("upgrade args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(true, "--no-build"), []string{"tool", "install", "--upgrade", "--force", "--no-build", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(true, "--no-build"), []string{"tool", "install", "--upgrade", "--force", "--no-build", "--python", "3.13", "--with", "opentelemetry-api<1.46", "headroom-ai[proxy,code]"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("no-build upgrade args = %v want %v", got, want)
 	}
 	if !headroomNativeBuildRiskFor("windows", "amd64") || !headroomNativeBuildRiskFor("darwin", "amd64") || headroomNativeBuildRiskFor("darwin", "arm64") || headroomNativeBuildRiskFor("linux", "amd64") {
@@ -460,5 +460,98 @@ func TestHeadroomInstallSucceedsWithoutRetry(t *testing.T) {
 	}
 	if installs != 1 {
 		t.Fatalf("install calls = %d, want 1", installs)
+	}
+}
+
+func TestHeadroomCodeExtraInstalled(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+
+	if CodeExtraInstalled() {
+		t.Fatal("expected false when tree_sitter is missing")
+	}
+
+	winDir := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "Lib", "site-packages", "tree_sitter")
+	if err := os.MkdirAll(winDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !CodeExtraInstalled() {
+		t.Fatal("expected true when Windows tree_sitter dir exists")
+	}
+	if err := os.RemoveAll(winDir); err != nil {
+		t.Fatal(err)
+	}
+
+	posixDir := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "lib", "python3.13", "site-packages", "tree_sitter")
+	if err := os.MkdirAll(posixDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !CodeExtraInstalled() {
+		t.Fatal("expected true when POSIX tree_sitter dir exists")
+	}
+}
+
+func TestEnsureInstalledUpgradeReinstallsWhenCodeExtraMissing(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("TOKLESS_TEST", "")
+	t.Setenv("PATH", "")
+
+	// Fake installed headroom binary + dist-info version 0.46.0 matching latest.
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfBytes, err := os.ReadFile(selfExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := util.HeadroomPathsResolved().Bin
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, selfBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	meta := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "Lib", "site-packages", "headroom_ai-0.46.0.dist-info", "METADATA")
+	if err := os.MkdirAll(filepath.Dir(meta), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, []byte("Name: headroom-ai\nVersion: 0.46.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uvBin := util.HeadroomPathsResolved().UV
+	if err := os.MkdirAll(filepath.Dir(uvBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uvBin, selfBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origRun, origProbe, origInstalled, origStop, origStart, origCode := runHeadroom, headroomVersionProbe, headroomInstalledCheck, stopProxyFunc, startProxyFunc, headroomCodeExtraCheck
+	t.Cleanup(func() {
+		runHeadroom, headroomVersionProbe, headroomInstalledCheck, stopProxyFunc, startProxyFunc, headroomCodeExtraCheck = origRun, origProbe, origInstalled, origStop, origStart, origCode
+	})
+	headroomVersionProbe = func() error { return nil }
+	headroomInstalledCheck = func() bool { return true }
+	stopProxyFunc = func() error { return nil }
+	startProxyFunc = func() error { return nil }
+
+	toolInstalls := 0
+	runHeadroom = func(_ string, args []string, _ []string, _ context.Context) util.ExecResult {
+		if len(args) >= 2 && args[0] == "tool" && args[1] == "install" {
+			toolInstalls++
+		}
+		return util.ExecResult{}
+	}
+
+	headroomCodeExtraCheck = func() bool { return false }
+	if ok, err := EnsureInstalled(core.RunOpts{Upgrade: true}); err != nil || !ok {
+		t.Fatalf("upgrade when [code] missing = %v, %v", ok, err)
+	}
+	if toolInstalls != 1 {
+		t.Fatalf("expected 1 uv tool install when [code] missing, got %d", toolInstalls)
 	}
 }

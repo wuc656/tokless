@@ -13,7 +13,7 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
-const headroomPackage = "headroom-ai[proxy]"
+const headroomPackage = "headroom-ai[proxy,code]"
 const headroomVersionTimeout = 30 * time.Second
 
 var runHeadroom = func(command string, args, env []string, ctx context.Context) util.ExecResult {
@@ -125,7 +125,9 @@ func headroomUVWorks(uv string) bool {
 }
 
 // headroomVersionProbe verifies the installed headroom executable.
-func headroomVersionProbe() error {
+var headroomInstalledCheck = util.HeadroomInstalled
+
+var headroomVersionProbe = func() error {
 	if util.HeadroomMetadataVersion() != nil {
 		return nil
 	}
@@ -143,12 +145,39 @@ var (
 	startProxyFunc = StartProxy
 )
 
+var headroomCodeExtraCheck = CodeExtraInstalled
+
+// CodeExtraInstalled reports whether tree_sitter from headroom-ai[code] is present
+// under the Tokless-managed Headroom site-packages directory.
+func CodeExtraInstalled() bool {
+	tools := util.HeadroomPathsResolved().Tools
+	if tools == "" {
+		return false
+	}
+	patterns := []string{
+		filepath.Join(tools, "headroom-ai", "lib", "python*", "site-packages", "tree_sitter"),
+		filepath.Join(tools, "headroom-ai", "Lib", "site-packages", "tree_sitter"),
+	}
+	for _, pattern := range patterns {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			if info, err := os.Stat(m); err == nil && info.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func EnsureInstalled(opts core.RunOpts) (bool, error) {
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		return true, nil
 	}
 	if opts.DryRun {
-		util.L.Sub("[dry-run] would install headroom-ai[proxy] with managed Python 3.13")
+		util.L.Sub("[dry-run] would install headroom-ai[proxy,code] with managed Python 3.13")
 		return true, nil
 	}
 	if util.HeadroomInstalled() && !opts.Upgrade {
@@ -165,10 +194,14 @@ func EnsureInstalled(opts core.RunOpts) (bool, error) {
 	if util.HeadroomInstalled() && opts.Upgrade {
 		if installedVer := util.HeadroomInstalledVersion(); installedVer != nil {
 			if latestVer := util.LatestVersionFor("headroom"); latestVer != nil && *installedVer == *latestVer {
-				if err := headroomVersionProbe(); err == nil {
-					opts.Reportf("ready", 1)
-					util.L.Sub(util.C.Dim("headroom v" + *installedVer + " up to date"))
-					return true, nil
+				if headroomCodeExtraCheck() {
+					if err := headroomVersionProbe(); err == nil {
+						opts.Reportf("ready", 1)
+						util.L.Sub(util.C.Dim("headroom v" + *installedVer + " up to date"))
+						return true, nil
+					}
+				} else {
+					util.L.Sub(util.C.Dim("headroom v" + *installedVer + " missing [code] extra; reinstalling headroom-ai[proxy,code]"))
 				}
 			}
 		}
@@ -225,7 +258,7 @@ func EnsureInstalled(opts core.RunOpts) (bool, error) {
 			return false, fmt.Errorf("headroom upgraded but failed to restart proxy: %w", startErr)
 		}
 	}
-	if !util.HeadroomInstalled() {
+	if !headroomInstalledCheck() {
 		return false, fmt.Errorf("headroom executable verification failed: %s", util.HeadroomBin())
 	}
 	if err := headroomVersionProbe(); err != nil {

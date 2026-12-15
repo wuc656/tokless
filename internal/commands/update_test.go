@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -212,5 +214,29 @@ func TestCodegraphSpawnStaleDetectsOldPath(t *testing.T) {
 	if tools.CodegraphSpawnStale() {
 		raw, _ := util.ReadFileSafe(agyCfg)
 		t.Fatalf("CodegraphSpawnStale() still true after resync:\n%s", raw)
+	}
+}
+
+func TestRunUpdateDetectsMissingHeadroomCodeExtra(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+
+	origCodeExtra := updateHeadroomCodeExtraInstalled
+	t.Cleanup(func() { updateHeadroomCodeExtraInstalled = origCodeExtra })
+
+	// Seed installed headroom dist-info + latest version cache so version matches,
+	// while CodeExtraInstalled returns false.
+	meta := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "Lib", "site-packages", "headroom_ai-0.46.0.dist-info", "METADATA")
+	if err := os.MkdirAll(filepath.Dir(meta), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, []byte("Name: headroom-ai\nVersion: 0.46.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	updateHeadroomCodeExtraInstalled = func() bool { return false }
+
+	if code := RunUpdate(InitOptions{Tools: []string{"headroom"}, DryRun: true}); code != 0 {
+		t.Fatalf("RunUpdate(DryRun) = %d, want 0", code)
 	}
 }

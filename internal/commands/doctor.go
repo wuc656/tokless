@@ -387,6 +387,8 @@ type doctorPort struct {
 	direct     []string
 }
 
+var doctorHeadroomInstalled = util.HeadroomInstalled
+
 func doctorProxyPorts(reports []agentReport, mainRunning bool) []doctorPort {
 	main := doctorPort{label: fmt.Sprintf("8787 Main proxy — %s", util.HeadroomProxyURL()), url: util.HeadroomProxyURL()}
 	if mainRunning {
@@ -403,6 +405,13 @@ func doctorProxyPorts(reports []agentReport, mainRunning bool) []doctorPort {
 	}
 	if shadowed := headroompkg.ShadowedGlobalUVHeadroomDirs(); len(shadowed) > 0 {
 		main.direct = append(main.direct, statusWarn(fmt.Sprintf("redundant global uv headroom-ai (%s) — run tokless doctor --fix or uv tool uninstall headroom-ai", tildePath(shadowed[0]))))
+	}
+	if (!util.IsRunningInTest() || util.HasHomeOverride()) && doctorHeadroomInstalled() {
+		if headroompkg.CodeExtraInstalled() {
+			main.direct = append(main.direct, statusOK("AST CodeCompressor ([code]) ready"))
+		} else {
+			main.direct = append(main.direct, statusWarn("AST CodeCompressor ([code]) missing — run tokless update --tools headroom"))
+		}
 	}
 	ports := []doctorPort{main}
 	hasRoutes := false
@@ -1041,7 +1050,7 @@ func listToolVersions(tools []*core.ToolManifest, v map[string]util.VersionInfo,
 		prepared = append(prepared, toolVersionRow{tool: tool, path: path, deps: deps})
 	}
 	for _, row := range prepared {
-		line := renderToolVersionLine(row.tool, v[row.tool.ID], row.path, row.deps, nameWidth, versionWidth, pathWidth, depsWidth)
+		line := renderToolVersionLine(row.tool, v[row.tool.ID], row.path, row.deps, pathWidth, depsWidth)
 		if line == "" {
 			continue
 		}

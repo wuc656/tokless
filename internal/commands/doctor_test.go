@@ -38,6 +38,9 @@ func TestDoctorProxyDetailsRedactsTokensAndIncludesConfiguredEndpoints(t *testin
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 
 	token := "secret-do-not-display"
 	if err := util.SaveBYOKRoutes([]util.BYOKRoute{{ID: "codex:demo", Token: token, Protocol: "openai-chat", Upstream: "https://api.example.test/v1"}}); err != nil {
@@ -59,6 +62,9 @@ func TestDoctorProxyDetailsDeduplicatesRoutesAndMarksWrapperAsWired(t *testing.T
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 
 	routes := []util.BYOKRoute{
 		{ID: "codex:shared", Token: "token", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"},
@@ -78,6 +84,9 @@ func TestDoctorWrapperWiringDoesNotClaimLiveHealth(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 
 	rows := doctorProxyDetails([]agentReport{{id: "copilot"}})
 	for _, row := range rows {
@@ -91,6 +100,9 @@ func TestDoctorAgentRowsShowHeadroomBranches(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 	if err := util.SaveBYOKRoutes([]util.BYOKRoute{{ID: "codex:demo", Protocol: "openai-chat", Token: "token", Upstream: "https://api.example.test/v1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +208,9 @@ func TestDoctorProxyPortsGroupConfiguredRoutes(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 	if err := util.SaveBYOKRoutes([]util.BYOKRoute{
 		{ID: "codex:demo", Token: "secret", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"},
 		{ID: "claude:demo", Token: "secret", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"},
@@ -397,6 +412,9 @@ func TestDoctorStashOnlyProvidersRender(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 	t.Setenv("PI_CONFIG_DIR", filepath.Join(home, ".omp"))
 	if err := os.MkdirAll(filepath.Join(home, ".omp", "agent"), 0o700); err != nil {
 		t.Fatal(err)
@@ -422,6 +440,9 @@ func TestDoctorStaleProviderShowsNotAppliedWithoutEndpoint(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 	if err := util.SaveBYOKRoutes([]util.BYOKRoute{{ID: "dsh:phantom", Token: "secret", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -436,6 +457,9 @@ func TestDoctorRegisteredRouteWithoutConfigReferenceIsWarning(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 	if err := util.SaveBYOKRoutes([]util.BYOKRoute{{ID: "cline:demo", Token: "secret", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -452,6 +476,9 @@ func TestDoctorHeadroomUsesZcodeWiredPredicate(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
 	if err := util.SaveBYOKRoutes([]util.BYOKRoute{
 		{ID: "zcode:qwencoder", Token: "secret", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"},
 		{ID: "zcode:tokless", Token: "secret", Protocol: "openai-chat", Upstream: "https://api.example.test/v1"},
@@ -643,5 +670,57 @@ func TestDoctorAgentRowsExplainsRefusedClaudeMcpEntry(t *testing.T) {
 	rows = stripDoctorANSI(strings.Join(doctorAgentRows(agentReport{id: "kilo", label: "Kilo", installed: true}), "\n"))
 	if !strings.Contains(rows, "mcp.context-mode") || strings.Contains(rows, "not a tokless-managed entry") {
 		t.Fatalf("kilo row leaked claude refusal: %s", rows)
+	}
+}
+
+func TestDoctorProxyPortsCodeExtraStatus(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	origInstalled := doctorHeadroomInstalled
+	doctorHeadroomInstalled = func() bool { return true }
+	t.Cleanup(func() { doctorHeadroomInstalled = origInstalled })
+	t.Setenv("PATH", "")
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfBytes, err := os.ReadFile(selfExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := util.HeadroomPathsResolved().Bin
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, selfBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ports := doctorProxyPorts(nil, true)
+	joined := stripDoctorANSI(strings.Join(ports[0].direct, "\n"))
+	if !strings.Contains(joined, "AST CodeCompressor ([code]) missing") || !strings.Contains(joined, "tokless update --tools headroom") {
+		t.Fatalf("expected missing [code] warning, got: %s", joined)
+	}
+
+	tsDir := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "Lib", "site-packages", "tree_sitter")
+	if err := os.MkdirAll(tsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ports = doctorProxyPorts(nil, true)
+	joined = stripDoctorANSI(strings.Join(ports[0].direct, "\n"))
+	if !strings.Contains(joined, "AST CodeCompressor ([code]) ready") {
+		t.Fatalf("expected ready [code] status, got: %s", joined)
+	}
+}
+
+func TestRenderToolVersionLineAlignment(t *testing.T) {
+	tool := core.GetTool("rtk")
+	v := "1.0.0"
+	info := util.VersionInfo{Installed: &v, Latest: &v, Present: true}
+	line := stripDoctorANSI(renderToolVersionLine(tool, info, "~/bin/rtk", "none", 20, 12))
+	if !strings.Contains(line, "~/bin/rtk           ") || !strings.Contains(line, "[dependencies: none        ]") {
+		t.Fatalf("expected padded path and deps columns, got: %q", line)
 	}
 }

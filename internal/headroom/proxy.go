@@ -165,7 +165,18 @@ func proxyPortFromRuntime() int {
 const headroomUpstreamResolveTimeout = "8"
 
 var defaultHeadroomModelLimits = map[string]int{
-	"gemini-4-hydrogen-low": 524288,
+	"gemini-4-hydrogen-low":    524288,
+	"gemini-4-hydrogen-medium": 524288,
+	"gemini-4-hydrogen-high":   524288,
+	"gemini-4-hydrogen-xhigh":  524288,
+	"gemini-4-neon-low":        524288,
+	"gemini-4-neon-medium":     524288,
+	"gemini-4-neon-high":       524288,
+	"gemini-4-neon-xhigh":      524288,
+	"gemini-4-carbon-low":      524288,
+	"gemini-4-carbon-medium":   524288,
+	"gemini-4-carbon-high":     524288,
+	"gemini-4-carbon-xhigh":    524288,
 }
 
 // headroomModelLimitsEnv merges default model context limits into any
@@ -238,6 +249,9 @@ func proxyDaemonEnv() []string {
 	}
 	if _, set := os.LookupEnv("DO_NOT_TRACK"); !set {
 		out = append(out, "DO_NOT_TRACK=1")
+	}
+	if _, set := os.LookupEnv("HEADROOM_UPDATE_CHECK"); !set {
+		out = append(out, "HEADROOM_UPDATE_CHECK=off")
 	}
 	if _, set := os.LookupEnv("HEADROOM_MIN_CHARS_FOR_BLOCK"); !set {
 		out = append(out, "HEADROOM_MIN_CHARS_FOR_BLOCK=800")

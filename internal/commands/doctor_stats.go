@@ -524,48 +524,6 @@ func headroomStatsRows(savingsRaw, perfRaw string) []string {
 	return rows
 }
 
-func headroomTopModelsSummary(data savingsData) string {
-	type item struct {
-		model      string
-		saved      int64
-		pct        float64
-		newInputPc float64
-	}
-	var items []item
-	for _, m := range data.Models {
-		if m.TokensSaved <= 0 || m.Model == "" || strings.HasPrefix(strings.ToLower(m.Model), "passthrough:") {
-			continue
-		}
-		items = append(items, item{
-			model:      m.Model,
-			saved:      m.TokensSaved,
-			pct:        m.Percent,
-			newInputPc: m.NewInputSavingsPct,
-		})
-	}
-	if len(items) == 0 {
-		return ""
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].saved != items[j].saved {
-			return items[i].saved > items[j].saved
-		}
-		return items[i].model < items[j].model
-	})
-	if len(items) > 3 {
-		items = items[:3]
-	}
-	parts := make([]string, 0, len(items))
-	for _, it := range items {
-		if it.newInputPc > it.pct {
-			parts = append(parts, fmt.Sprintf("%s %s (%.1f%% / new-input %.1f%%)", it.model, humanCount(it.saved), it.pct, it.newInputPc))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s %s (%.1f%%)", it.model, humanCount(it.saved), it.pct))
-		}
-	}
-	return strings.Join(parts, ", ")
-}
-
 func headroomStatsSummary() []string {
 	bin := util.InstalledPathFor("headroom")
 	if bin == "" {
@@ -669,27 +627,7 @@ func labelledStats(tool, out string) []string {
 	if tool == "rtk" {
 		return rtkStats(out)
 	}
-	var rows []string
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(line, "Total commands:") && tool == "rtk",
-			strings.HasPrefix(line, "Tokens saved:") && tool == "rtk",
-			strings.HasPrefix(line, "Efficiency meter:") && tool == "rtk",
-			strings.HasPrefix(line, "Files:") && tool == "codegraph",
-			strings.HasPrefix(line, "Nodes:") && tool == "codegraph",
-			strings.HasPrefix(line, "Edges:") && tool == "codegraph",
-			strings.HasPrefix(line, "DB Size:") && tool == "codegraph":
-			rows = append(rows, line)
-		}
-	}
-	if len(rows) == 0 {
-		return []string{statusInfo("unavailable — no recognized stats output")}
-	}
-	return rows
+	return []string{statusInfo("unavailable — no recognized stats output")}
 }
 
 func codegraphStats(raw string) []string {

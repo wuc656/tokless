@@ -6,6 +6,7 @@ import (
 
 	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/core"
+	"github.com/HoangP8/tokless/internal/headroom"
 
 	toolsPkg "github.com/HoangP8/tokless/internal/tools"
 	"github.com/HoangP8/tokless/internal/util"
@@ -43,6 +44,8 @@ func updateScope(opts InitOptions) ([]*core.ToolManifest, error) {
 	scope, _ := resolveToolSelection(opts, all)
 	return scope, nil
 }
+
+var updateHeadroomCodeExtraInstalled = headroom.CodeExtraInstalled
 
 func RunUpdate(opts InitOptions) int {
 	scope, err := updateScope(opts)
@@ -132,6 +135,10 @@ func RunUpdate(opts InitOptions) int {
 		case pluginOnly:
 			mark = util.C.Green(util.Sym.Check)
 			suffix = util.C.Green(" (up to date)")
+		case has && t.ID == "headroom" && info.Present && !updateHeadroomCodeExtraInstalled():
+			mark = util.C.Yellow("↑")
+			suffix = util.C.Yellow(" → install [code] extra")
+			changed = append(changed, t.ID)
 		case has && info.Installed != nil && info.Latest != nil && util.SemverCompare(info.Installed, info.Latest) < 0:
 			mark = util.C.Yellow("↑")
 			latest = util.C.Bold(util.C.Green(padEnd("v"+*info.Latest, 10)))

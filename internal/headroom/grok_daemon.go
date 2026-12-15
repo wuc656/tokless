@@ -132,7 +132,7 @@ func StartGrokOAuthProxy() error {
 	defer log.Close()
 	cmd := exec.Command(bin, args...)
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.Env = headroomChildEnv()
+	cmd.Env = headroomChildEnvWithDefaults()
 	if err := proxySpawn(cmd); err != nil {
 		return fmt.Errorf("grok proxy failed to start: %w", err)
 	}

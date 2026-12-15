@@ -315,9 +315,6 @@ func TestRemoveOpenCodeMcpV2RemovesServersOnly(t *testing.T) {
 	if _, exists := mcp.Get("codegraph"); !exists {
 		t.Fatalf("v1 entry was removed: %s", raw)
 	}
-	if _, exists := mcp.Get("codegraph"); !exists {
-		t.Fatalf("v1 entry was removed: %s", raw)
-	}
 	if servers, exists := mapChild(mcp, "servers"); exists {
 		if _, exists := servers.Get("codegraph"); exists {
 			t.Fatalf("v2 entry survived: %s", raw)

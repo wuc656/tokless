@@ -8,13 +8,13 @@
   [![version](https://img.shields.io/github/v/release/wuc656/tokless?label=version&color=0969da)](https://github.com/wuc656/tokless/releases)
   [![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-blue)](https://github.com/wuc656/tokless)
   [![license](https://img.shields.io/github/license/wuc656/tokless?color=2ea44f)](https://github.com/wuc656/tokless/blob/main/LICENSE)
-  [![go](https://img.shields.io/github/go-mod/go-version/HoangP8/tokless)](https://github.com/HoangP8/tokless/blob/main/go.mod)
+  [![go](https://img.shields.io/github/go-mod/go-version/wuc656/tokless)](https://github.com/wuc656/tokless/blob/main/go.mod)
 
-  [![stars](https://img.shields.io/github/stars/HoangP8/tokless?style=flat&logo=github&color=f0883e)](https://github.com/HoangP8/tokless/stargazers)
-  [![downloads](https://img.shields.io/github/downloads/HoangP8/tokless/total?label=downloads&color=8250df)](https://github.com/HoangP8/tokless/releases)
-  [![forks](https://img.shields.io/github/forks/HoangP8/tokless?style=flat&color=0d9488)](https://github.com/HoangP8/tokless/forks)
-  [![ci](https://img.shields.io/github/actions/workflow/status/HoangP8/tokless/ci.yml?branch=main&label=ci)](https://github.com/HoangP8/tokless/actions/workflows/ci.yml)
-  [![last commit](https://img.shields.io/github/last-commit/HoangP8/tokless?color=4c51bf)](https://github.com/HoangP8/tokless/commits/main)
+  [![stars](https://img.shields.io/github/stars/wuc656/tokless?style=flat&logo=github&color=f0883e)](https://github.com/wuc656/tokless/stargazers)
+  [![downloads](https://img.shields.io/github/downloads/wuc656/tokless/total?label=downloads&color=8250df)](https://github.com/wuc656/tokless/releases)
+  [![forks](https://img.shields.io/github/forks/wuc656/tokless?style=flat&color=0d9488)](https://github.com/wuc656/tokless/forks)
+  [![ci](https://img.shields.io/github/actions/workflow/status/wuc656/tokless/ci.yml?branch=main&label=ci)](https://github.com/wuc656/tokless/actions/workflows/ci.yml)
+  [![last commit](https://img.shields.io/github/last-commit/wuc656/tokless?color=4c51bf)](https://github.com/wuc656/tokless/commits/main)
 
   <br />
 
@@ -158,7 +158,7 @@ tokless proxy autostart on | off  # start headroom at login (default: on)
 
 ```text
 Harness ids: claude, opencode, opencode2, codex, antigravity, copilot, droid, grok, pi, omp, kilo, cline, cursor, amp, kimi, dsh, zcode
-Tool ids: rtk, codegraph, context-mode, headroom
+Tool ids: rtk, codegraph, context-mode, headroom, principles, caveman, ponytail
 ```
 
 ## Configuration
@@ -172,7 +172,8 @@ Wiring is the product: after install, everything runs on its own — no runtime 
 | rtk | hook · plugin · extension · cordis patch | every Bash command — rewrite + compress output |
 | headroom | local HTTP proxy + route in config | every model API call — compress prompts, route BYOK + OAuth |
 | codegraph | MCP server (`codegraph_explore`) | on demand; index builds at first connect |
-| context-mode | MCP server (`ctx_*`) | on demand — large files / logs stay out of context |
+| context-mode | MCP server (`ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search`) | on demand — large files / logs stay out of context |
+| principles / caveman / ponytail | instruction blocks | always on — surgical coding, terse prose, minimal diff |
 
 ```text
 INSTALL ─┬─ MCP entries      codegraph · context-mode

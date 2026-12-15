@@ -164,6 +164,35 @@ func proxyPortFromRuntime() int {
 
 const headroomUpstreamResolveTimeout = "8"
 
+var defaultHeadroomModelLimits = map[string]int{
+	"gemini-4-hydrogen-low": 524288,
+}
+
+// headroomModelLimitsEnv merges default model context limits into any
+// user-supplied HEADROOM_MODEL_LIMITS JSON object without overwriting user keys.
+func headroomModelLimitsEnv(existing string) string {
+	trimmed := strings.TrimSpace(existing)
+	if trimmed == "" {
+		b, _ := json.Marshal(defaultHeadroomModelLimits)
+		return string(b)
+	}
+	var merged map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &merged); err != nil || merged == nil {
+		// Preserve invalid user input verbatim rather than silently replacing it.
+		return existing
+	}
+	for model, limit := range defaultHeadroomModelLimits {
+		if _, ok := merged[model]; !ok {
+			merged[model] = limit
+		}
+	}
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return existing
+	}
+	return string(b)
+}
+
 func proxyDaemonEnv() []string {
 	blocked := map[string]bool{
 		"TOKLESS_PROXY_PROVIDER":              true,
@@ -177,6 +206,7 @@ func proxyDaemonEnv() []string {
 		"GROK_MODELS_BASE_URL":                true,
 		"HEADROOM_UPSTREAM_RESOLVE_TIMEOUT_S": true,
 		"HEADROOM_ALLOWED_BASE_URLS":          true,
+		"HEADROOM_MODEL_LIMITS":               true,
 	}
 	env := os.Environ()
 	out := env[:0]
@@ -209,6 +239,13 @@ func proxyDaemonEnv() []string {
 	if _, set := os.LookupEnv("DO_NOT_TRACK"); !set {
 		out = append(out, "DO_NOT_TRACK=1")
 	}
+	if _, set := os.LookupEnv("HEADROOM_MIN_CHARS_FOR_BLOCK"); !set {
+		out = append(out, "HEADROOM_MIN_CHARS_FOR_BLOCK=800")
+	}
+	if _, set := os.LookupEnv("HEADROOM_DETECT_BACKEND"); !set {
+		out = append(out, "HEADROOM_DETECT_BACKEND=rust")
+	}
+	out = append(out, "HEADROOM_MODEL_LIMITS="+headroomModelLimitsEnv(os.Getenv("HEADROOM_MODEL_LIMITS")))
 	out = append(out, headroomDarwinMallocEnv()...)
 	return out
 }

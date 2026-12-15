@@ -880,3 +880,26 @@ func TestApplyCloudCodePatchUpgradesLegacyMarkers(t *testing.T) {
 		t.Fatalf("gemini.py not upgraded cleanly:\n%s", gm)
 	}
 }
+
+func TestCloudCodePatchReportListsMissingMarkers(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+
+	site := filepath.Join(util.HeadroomUVToolDirs()[0], "headroom-ai", "Lib", "site-packages")
+	routeSpecs := filepath.Join(site, "headroom", "providers", "route_specs.py")
+	if err := os.MkdirAll(filepath.Dir(routeSpecs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(routeSpecs, []byte("# unpatched route_specs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	applied, total, missing := CloudCodePatchReport()
+	if applied != 0 || total != 1 {
+		t.Fatalf("CloudCodePatchReport() = (%d, %d, %v), want (0, 1, [%s])", applied, total, missing, cloudCodeRouteSpecsMarker)
+	}
+	if len(missing) != 1 || missing[0] != cloudCodeRouteSpecsMarker {
+		t.Fatalf("missing = %v, want [%s]", missing, cloudCodeRouteSpecsMarker)
+	}
+}

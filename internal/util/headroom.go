@@ -143,29 +143,47 @@ func uvDefaultToolDir() string {
 	return filepath.Join(Home(), ".local", "share", "uv", "tools")
 }
 
-// headroomDistInfoVersion returns the highest installed dist-info version.
-func headroomDistInfoVersion() *string {
+func headroomDistInfoVersionInDir(tools string) *string {
+	if tools == "" {
+		return nil
+	}
 	var best *string
-	for _, tools := range headroomUVToolDirs() {
-		roots := []string{
-			filepath.Join(tools, "headroom-ai", "lib", "python*", "site-packages"),
-			filepath.Join(tools, "headroom-ai", "Lib", "site-packages"),
-		}
-		for _, root := range roots {
-			matches, _ := filepath.Glob(filepath.Join(root, "headroom_ai-*.dist-info"))
-			for _, m := range matches {
-				name := headroomDistInfoDirVersion(m)
-				if name == "" {
-					continue
-				}
-				if best == nil || SemverCompare(&name, best) > 0 {
-					v := name
-					best = &v
-				}
+	roots := []string{
+		filepath.Join(tools, "headroom-ai", "lib", "python*", "site-packages"),
+		filepath.Join(tools, "headroom-ai", "Lib", "site-packages"),
+	}
+	for _, root := range roots {
+		matches, _ := filepath.Glob(filepath.Join(root, "headroom_ai-*.dist-info"))
+		for _, m := range matches {
+			name := headroomDistInfoDirVersion(m)
+			if name == "" {
+				continue
+			}
+			if best == nil || SemverCompare(&name, best) > 0 {
+				v := name
+				best = &v
 			}
 		}
 	}
 	return best
+}
+
+// headroomDistInfoVersion returns the highest installed dist-info version,
+// preferring the Tokless-managed tool directory over global uv tool dirs.
+func headroomDistInfoVersion() *string {
+	toklessTools := filepath.Clean(HeadroomPathsResolved().Tools)
+	if v := headroomDistInfoVersionInDir(toklessTools); v != nil {
+		return v
+	}
+	for _, tools := range headroomUVToolDirs() {
+		if filepath.Clean(tools) == toklessTools {
+			continue
+		}
+		if v := headroomDistInfoVersionInDir(tools); v != nil {
+			return v
+		}
+	}
+	return nil
 }
 
 // headroomDistInfoDirVersion reads a dist-info directory's version from its

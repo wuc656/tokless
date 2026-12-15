@@ -394,11 +394,11 @@ func doctorProxyPorts(reports []agentReport, mainRunning bool) []doctorPort {
 	} else {
 		main.direct = append(main.direct, statusWarn("process stopped"))
 	}
-	if applied, total := headroompkg.CloudCodePatchStatus(); total > 0 {
+	if applied, total, missing := headroompkg.CloudCodePatchReport(); total > 0 {
 		if applied == total {
 			main.direct = append(main.direct, statusOK(fmt.Sprintf("Cloud Code patches %d/%d applied", applied, total)))
 		} else {
-			main.direct = append(main.direct, statusWarn(fmt.Sprintf("Cloud Code patches %d/%d applied — run tokless proxy up", applied, total)))
+			main.direct = append(main.direct, statusWarn(fmt.Sprintf("Cloud Code patches %d/%d applied (missing: %s) — run tokless proxy up", applied, total, strings.Join(missing, ", "))))
 		}
 	}
 	if shadowed := headroompkg.ShadowedGlobalUVHeadroomDirs(); len(shadowed) > 0 {

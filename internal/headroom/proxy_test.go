@@ -2406,3 +2406,75 @@ func TestHeadroomProxyEnvDefaultsDeadlines(t *testing.T) {
 		t.Fatalf("proxyDaemonEnv() must not override user-supplied deadlines: %#v", override)
 	}
 }
+
+func envCountPrefix(env []string, prefix string) int {
+	n := 0
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestHeadroomProxyEnvModelLimitsAndMinCharsAndDetectBackend(t *testing.T) {
+	unsetEnvForTest(t, "HEADROOM_MODEL_LIMITS", "HEADROOM_MIN_CHARS_FOR_BLOCK", "HEADROOM_DETECT_BACKEND")
+
+	// 1. Default HEADROOM_MODEL_LIMITS, HEADROOM_MIN_CHARS_FOR_BLOCK, and HEADROOM_DETECT_BACKEND when unset.
+	env := proxyDaemonEnv()
+	if !envHasEntry(env, "HEADROOM_MIN_CHARS_FOR_BLOCK=800") {
+		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_MIN_CHARS_FOR_BLOCK=800")
+	}
+	if !envHasEntry(env, "HEADROOM_DETECT_BACKEND=rust") || envCountPrefix(env, "HEADROOM_DETECT_BACKEND=") != 1 {
+		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_DETECT_BACKEND=rust: %#v", env)
+	}
+	if got := envCountPrefix(env, "HEADROOM_MODEL_LIMITS="); got != 1 {
+		t.Fatalf("expected 1 HEADROOM_MODEL_LIMITS entry, got %d", got)
+	}
+	if !envHasEntry(env, `HEADROOM_MODEL_LIMITS={"gemini-4-hydrogen-low":524288}`) {
+		t.Fatalf("proxyDaemonEnv() missing default HEADROOM_MODEL_LIMITS: %#v", env)
+	}
+
+	// 2. Merge user JSON object without overwriting user keys.
+	t.Setenv("HEADROOM_MODEL_LIMITS", `{"custom-model":262144}`)
+	env = proxyDaemonEnv()
+	if got := envCountPrefix(env, "HEADROOM_MODEL_LIMITS="); got != 1 {
+		t.Fatalf("expected 1 HEADROOM_MODEL_LIMITS entry on merge, got %d", got)
+	}
+	var merged map[string]int
+	for _, entry := range env {
+		if val, ok := strings.CutPrefix(entry, "HEADROOM_MODEL_LIMITS="); ok {
+			if err := json.Unmarshal([]byte(val), &merged); err != nil {
+				t.Fatalf("invalid merged HEADROOM_MODEL_LIMITS JSON %q: %v", val, err)
+			}
+		}
+	}
+	if merged["custom-model"] != 262144 || merged["gemini-4-hydrogen-low"] != 524288 {
+		t.Fatalf("unexpected merged HEADROOM_MODEL_LIMITS: %#v", merged)
+	}
+
+	// 3. Preserve user override for gemini-4-hydrogen-low.
+	t.Setenv("HEADROOM_MODEL_LIMITS", `{"gemini-4-hydrogen-low":1048576}`)
+	env = proxyDaemonEnv()
+	if !envHasEntry(env, `HEADROOM_MODEL_LIMITS={"gemini-4-hydrogen-low":1048576}`) {
+		t.Fatalf("proxyDaemonEnv() must preserve user gemini-4-hydrogen-low override: %#v", env)
+	}
+
+	// 4. Preserve invalid JSON verbatim.
+	t.Setenv("HEADROOM_MODEL_LIMITS", `not-json`)
+	env = proxyDaemonEnv()
+	if !envHasEntry(env, "HEADROOM_MODEL_LIMITS=not-json") {
+		t.Fatalf("proxyDaemonEnv() must preserve invalid HEADROOM_MODEL_LIMITS verbatim: %#v", env)
+	}
+
+	// 5. Preserve user HEADROOM_DETECT_BACKEND and HEADROOM_MIN_CHARS_FOR_BLOCK overrides without duplicates.
+	t.Setenv("HEADROOM_DETECT_BACKEND", "python")
+	t.Setenv("HEADROOM_MIN_CHARS_FOR_BLOCK", "300")
+	env = proxyDaemonEnv()
+	if !envHasEntry(env, "HEADROOM_DETECT_BACKEND=python") || envCountPrefix(env, "HEADROOM_DETECT_BACKEND=") != 1 || envHasEntry(env, "HEADROOM_DETECT_BACKEND=rust") {
+		t.Fatalf("proxyDaemonEnv() must preserve user HEADROOM_DETECT_BACKEND: %#v", env)
+	}
+	if !envHasEntry(env, "HEADROOM_MIN_CHARS_FOR_BLOCK=300") || envHasEntry(env, "HEADROOM_MIN_CHARS_FOR_BLOCK=800") {
+		t.Fatalf("proxyDaemonEnv() must preserve user HEADROOM_MIN_CHARS_FOR_BLOCK: %#v", env)
+	}
+}

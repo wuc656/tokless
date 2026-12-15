@@ -1,6 +1,7 @@
 package util
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -158,5 +159,39 @@ func TestHeadroomProxyAutostartPreferenceDefaultsOnAndPersists(t *testing.T) {
 		if got := ProxyAutostartAllowed(); got != allowed {
 			t.Fatalf("ProxyAutostartAllowed() = %v, want %v", got, allowed)
 		}
+	}
+}
+
+func TestHeadroomInstalledVersionPrefersToklessToolDir(t *testing.T) {
+	home := t.TempDir()
+	SetHomeOverride(home)
+	t.Cleanup(func() { SetHomeOverride("") })
+	t.Setenv("PATH", "")
+
+	globalDir := filepath.Join(home, "global-uv-tools")
+	t.Setenv("UV_TOOL_DIR", globalDir)
+
+	// 1. Only global UV_TOOL_DIR has a version -> fallback returns 0.9.0.
+	globalMeta := filepath.Join(globalDir, "headroom-ai", "Lib", "site-packages", "headroom_ai-0.9.0.dist-info", "METADATA")
+	if err := os.MkdirAll(filepath.Dir(globalMeta), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalMeta, []byte("Name: headroom-ai\nVersion: 0.9.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := headroomDistInfoVersion(); got == nil || *got != "0.9.0" {
+		t.Fatalf("fallback headroomDistInfoVersion() = %v, want 0.9.0", got)
+	}
+
+	// 2. Both exist -> Tokless-managed Tools dir (0.5.1) takes precedence over UV_TOOL_DIR (0.9.0).
+	toklessMeta := filepath.Join(HeadroomPathsResolved().Tools, "headroom-ai", "Lib", "site-packages", "headroom_ai-0.5.1.dist-info", "METADATA")
+	if err := os.MkdirAll(filepath.Dir(toklessMeta), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(toklessMeta, []byte("Name: headroom-ai\nVersion: 0.5.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := headroomDistInfoVersion(); got == nil || *got != "0.5.1" {
+		t.Fatalf("preferred headroomDistInfoVersion() = %v, want 0.5.1", got)
 	}
 }

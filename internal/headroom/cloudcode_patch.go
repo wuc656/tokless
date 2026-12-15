@@ -696,8 +696,15 @@ func applyCloudCodePatch() bool {
 // CloudCodePatchStatus inspects installed Headroom site-packages without mutating them
 // and reports how many expected Cloud Code / Antigravity patch markers are present.
 func CloudCodePatchStatus() (applied, total int) {
+	applied, total, _ = CloudCodePatchReport()
+	return applied, total
+}
+
+// CloudCodePatchReport inspects installed Headroom site-packages without mutating them
+// and reports applied/total counts along with any missing marker names.
+func CloudCodePatchReport() (applied, total int, missing []string) {
 	if util.IsRunningInTest() && !util.HasHomeOverride() {
-		return 0, 0
+		return 0, 0, nil
 	}
 	dirs := cloudCodeStatusToolDirs()
 	checks := []struct {
@@ -759,10 +766,12 @@ func CloudCodePatchStatus() (applied, total int) {
 					total++
 					if bytes.Contains(data, []byte(m)) {
 						applied++
+					} else {
+						missing = append(missing, m)
 					}
 				}
 			}
 		}
 	}
-	return applied, total
+	return applied, total, missing
 }

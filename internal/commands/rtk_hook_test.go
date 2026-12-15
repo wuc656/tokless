@@ -1605,3 +1605,28 @@ func TestRtkRewriteCmdWrapper(t *testing.T) {
 		})
 	}
 }
+
+func TestCopilotRtkTraceTestIsolation(t *testing.T) {
+	// Without home override in test mode, copilotRtkTrace must skip writing.
+	copilotRtkTrace("git status")
+
+	// With SetHomeOverride, copilotRtkTrace writes to the isolated directory.
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if err := os.MkdirAll(filepath.Join(home, ".copilot"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copilotRtkTrace("git status")
+	wantPath := filepath.Join(home, ".copilot", "tokless-rtk.log")
+	if copilotRtkTracePath() != wantPath {
+		t.Fatalf("copilotRtkTracePath() = %q, want %q", copilotRtkTracePath(), wantPath)
+	}
+	data, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("expected trace log at %q: %v", wantPath, err)
+	}
+	if !strings.Contains(string(data), "git status") {
+		t.Fatalf("trace log %q missing command: %q", wantPath, string(data))
+	}
+}

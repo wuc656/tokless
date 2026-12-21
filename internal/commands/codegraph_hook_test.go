@@ -137,7 +137,11 @@ func TestRunCodegraphIndexHookSkipsExistingIndex(t *testing.T) {
 	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := t.TempDir()
 	log := filepath.Join(binDir, "calls")
-	script := "#!/bin/sh\nexit 1\n"
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo 1.2.3; exit 0; fi\n" +
+		"if [ \"$1\" = status ]; then echo '{\"initialized\":true,\"index\":{\"state\":\"complete\",\"pendingRefs\":0}}'; exit 0; fi\n" +
+		"echo \"$*\" >> \"$CODEGRAPH_LOG\"\n" +
+		"exit 1\n"
 	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +179,7 @@ func TestRunCodegraphIndexHookSkipsExistingIndex(t *testing.T) {
 }
 
 func TestRunCodegraphIndexHookFailsOpen(t *testing.T) {
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := t.TempDir()
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo 1.2.3; exit 0; fi\n" +
@@ -187,6 +191,10 @@ func TestRunCodegraphIndexHookFailsOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("TOKLESS_TEST", "")
 	input := `{"workspacePaths":["` + project + `"]}`
 	read, write, err := os.Pipe()

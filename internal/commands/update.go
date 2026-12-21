@@ -45,7 +45,10 @@ func updateScope(opts InitOptions) ([]*core.ToolManifest, error) {
 	return scope, nil
 }
 
-var updateHeadroomCodeExtraInstalled = headroom.CodeExtraInstalled
+var (
+	updateHeadroomCodeExtraInstalled = headroom.CodeExtraInstalled
+	gatherVersionsForceFor           = util.GatherVersionsForceFor
+)
 
 func RunUpdate(opts InitOptions) int {
 	scope, err := updateScope(opts)
@@ -72,7 +75,7 @@ func RunUpdate(opts InitOptions) int {
 	} else {
 		util.L.Raw(probingLine)
 	}
-	versions := util.GatherVersionsForceFor(opts.Tools)
+	versions := gatherVersionsForceFor(opts.Tools)
 	if stdoutTTY() {
 		fmt.Print(util.EraseStyledLine(probingLine))
 	} else {

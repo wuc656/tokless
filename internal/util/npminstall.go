@@ -110,8 +110,42 @@ var npmRunEnv = func(args, env []string) ExecResult {
 	return runNpm(args, env)
 }
 
+// npmProbeEnv returns os.Environ() with read-only npm probe isolation
+// (disabling log files and redirecting cache out of $HOME) plus any extra entries.
+func npmProbeEnv(extra ...string) []string {
+	drop := map[string]bool{
+		"npm_config_logs_max": true,
+		"npm_config_cache":    true,
+	}
+	for _, kv := range extra {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			drop[strings.ToLower(k)] = true
+		}
+	}
+	out := make([]string, 0, len(os.Environ())+len(extra)+2)
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok && drop[strings.ToLower(k)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out,
+		"npm_config_logs_max=0",
+		"npm_config_cache="+filepath.Join(os.TempDir(), "tokless-npm-cache"),
+	)
+	out = append(out, extra...)
+	return out
+}
+
+func npmProbeEnvOverrides() []string {
+	return []string{
+		"npm_config_logs_max=0",
+		"npm_config_cache=" + filepath.Join(os.TempDir(), "tokless-npm-cache"),
+	}
+}
+
 var runNpmConfig = func(args []string) ExecResult {
-	return runNpmWithTimeout(args, []string{"npm_config_logs_max=0"}, npmConfigTimeout)
+	return runNpmWithTimeout(args, npmProbeEnvOverrides(), npmConfigTimeout)
 }
 
 var runNpm = func(args, env []string) ExecResult {

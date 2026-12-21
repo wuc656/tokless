@@ -23,7 +23,12 @@ func bunViewFields(bun, spec string, fields ...string) map[string]string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	r := Run(bun, []string{"pm", "view", spec, "--json"}, RunOptions{Capture: true, Ctx: ctx, Cwd: dir})
+	r := Run(bun, []string{"pm", "view", spec, "--json"}, RunOptions{
+		Capture: true,
+		Ctx:     ctx,
+		Cwd:     dir,
+		Env:     []string{"BUN_INSTALL_CACHE_DIR=" + filepath.Join(os.TempDir(), "tokless-bun-cache")},
+	})
 	if r.Code != 0 {
 		return nil
 	}
@@ -127,7 +132,7 @@ var npmWorks = func() bool {
 	if _, ok := npmOK.Load(p); ok {
 		return true
 	}
-	if runNpmWithTimeout([]string{"--version"}, []string{"npm_config_logs_max=0"}, npmConfigTimeout).Code != 0 {
+	if runNpmWithTimeout([]string{"--version"}, npmProbeEnvOverrides(), npmConfigTimeout).Code != 0 {
 		return false
 	}
 	npmOK.Store(p, true)

@@ -127,6 +127,14 @@ func TestUpdateRefreshesContextModeHostFlags(t *testing.T) {
 // noInstallUpdate runs a real scoped update with Install stubbed; it fails if Install runs.
 func noInstallUpdate(t *testing.T) string {
 	t.Helper()
+	origGather := gatherVersionsForceFor
+	gatherVersionsForceFor = func([]string) map[string]util.VersionInfo {
+		v := "2.0.0"
+		return map[string]util.VersionInfo{
+			"context-mode": {Installed: &v, Latest: &v, Present: true},
+		}
+	}
+	t.Cleanup(func() { gatherVersionsForceFor = origGather })
 	tool := ctxToolForTest(t)
 	old := tool.Install
 	tool.Install = func(core.RunOpts) (bool, error) {

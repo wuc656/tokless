@@ -77,7 +77,8 @@ func antigravityIDECompatible() bool {
 		return !antigravityIDEApplicable()
 	}
 	value, exists := cfg.Get(antigravityIDEEndpointKey)
-	return !exists || value == "" || value == antigravityURL()
+	text, _ := value.(string)
+	return !exists || value == "" || antigravityOwnedURL(text)
 }
 
 func antigravityIDEApplicable() bool {
@@ -94,8 +95,33 @@ func configureAntigravityIDE() (bool, error) {
 		return false, os.ErrInvalid
 	}
 	old, had := cfg.Get(antigravityIDEEndpointKey)
-	if had && old != "" && old != antigravityURL() {
+	oldText, _ := old.(string)
+	if had && old != "" && !antigravityOwnedURL(oldText) {
 		return false, os.ErrExist
+	}
+	if had && antigravityOwnedURL(oldText) {
+		adopted := false
+		if _, hasState := readAntigravityIDEState(); !hasState {
+			state, err := json.Marshal(antigravityIDEProxyState{Path: path, HadValue: false})
+			if err != nil {
+				return false, err
+			}
+			if err := util.WriteFile(antigravityIDEStateFile(), string(state)); err != nil {
+				return false, err
+			}
+			adopted = true
+		}
+		if old != antigravityURL() {
+			cfg.Set(antigravityIDEEndpointKey, antigravityURL())
+			if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+				if adopted {
+					_ = os.Remove(antigravityIDEStateFile())
+				}
+				return false, err
+			}
+			return true, nil
+		}
+		return false, nil
 	}
 	if AntigravityIDEProxyWired() {
 		return false, nil
@@ -157,7 +183,8 @@ func removeAntigravityIDE() bool {
 		return false
 	}
 	current, has := cfg.Get(antigravityIDEEndpointKey)
-	if !has || current != antigravityURL() {
+	currentText, _ := current.(string)
+	if !has || !antigravityOwnedURL(currentText) {
 		return false
 	}
 	if util.HasJSONCComments(raw) {

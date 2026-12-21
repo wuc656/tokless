@@ -21,17 +21,22 @@ var npmConfigTimeout = 30 * time.Second
 var (
 	npmRegistryMu     sync.Mutex
 	npmRegistryCached string
-	npmRegistrySet    bool
+	npmRegistryKey    string
 )
 
-// npmRegistryBase returns the user's configured npm registry, memoized per process.
+func npmCacheKey() string {
+	return os.Getenv("PATH") + "\x00" + os.Getenv("npm_config_prefix") + "\x00" + os.Getenv("NPM_CONFIG_PREFIX") + "\x00" + Home()
+}
+
+// npmRegistryBase returns the user's configured npm registry, memoized per environment key.
 func npmRegistryBase() string {
+	key := npmCacheKey()
 	npmRegistryMu.Lock()
 	defer npmRegistryMu.Unlock()
-	if npmRegistrySet {
+	if npmRegistryKey == key {
 		return npmRegistryCached
 	}
-	npmRegistrySet = true
+	npmRegistryKey = key
 	r := runNpmConfig([]string{"config", "get", "registry"})
 	v := strings.TrimSpace(r.Stdout)
 	if r.Code == 0 && strings.HasPrefix(v, "http") {
@@ -106,7 +111,7 @@ var npmRunEnv = func(args, env []string) ExecResult {
 }
 
 var runNpmConfig = func(args []string) ExecResult {
-	return runNpmWithTimeout(args, nil, npmConfigTimeout)
+	return runNpmWithTimeout(args, []string{"npm_config_logs_max=0"}, npmConfigTimeout)
 }
 
 var runNpm = func(args, env []string) ExecResult {
@@ -313,22 +318,24 @@ func npmUserPrefixInstall(pkg, token, cacheDir string) (string, bool) {
 	return *v, true
 }
 
-// npmPrefixCache memoizes `npm config get prefix` so it spawns at most once per process.
+// npmPrefixCache memoizes `npm config get prefix` per environment key.
 var (
 	npmPrefixMu     sync.Mutex
 	npmPrefixCached string
-	npmPrefixSet    bool
+	npmPrefixKey    string
 )
 
 var npmPrefix = func() string {
+	key := npmCacheKey()
 	npmPrefixMu.Lock()
 	defer npmPrefixMu.Unlock()
-	if npmPrefixSet {
+	if npmPrefixKey == key {
 		return npmPrefixCached
 	}
-	npmPrefixSet = true
+	npmPrefixKey = key
 	r := runNpmConfig([]string{"config", "get", "prefix"})
 	if r.Code != 0 {
+		npmPrefixCached = ""
 		return ""
 	}
 	npmPrefixCached = strings.TrimSpace(r.Stdout)

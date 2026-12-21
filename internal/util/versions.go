@@ -168,7 +168,7 @@ func npmViewFields(spec string, fields ...string) map[string]string {
 	defer cancel()
 	c := exec.CommandContext(ctx, npmBin, append([]string{"info", spec}, append(fields, "--json")...)...)
 	PrepareSysProcAttr(c, true)
-	c.Env = append(os.Environ(), "NPM_CONFIG_PREFER_OFFLINE=false", "NPM_CONFIG_PREFER_ONLINE=true")
+	c.Env = append(os.Environ(), "NPM_CONFIG_PREFER_OFFLINE=false", "NPM_CONFIG_PREFER_ONLINE=true", "npm_config_logs_max=0")
 	out, err := CappedOutput(c)
 	if err != nil {
 		return nil
@@ -216,7 +216,7 @@ func rtkInstalledVersion() *string {
 }
 
 var runNpmLs = func(npmBin, pkg string) ExecResult {
-	return Run(npmBin, []string{"ls", "-g", "--depth=0", "--json", pkg}, RunOptions{Capture: true})
+	return Run(npmBin, []string{"ls", "-g", "--depth=0", "--json", pkg}, RunOptions{Capture: true, Env: []string{"npm_config_logs_max=0"}})
 }
 
 // NpmInstalledVersion reads the installed version of a globally installed npm/bun package.

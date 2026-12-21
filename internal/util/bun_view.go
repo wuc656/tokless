@@ -127,7 +127,7 @@ var npmWorks = func() bool {
 	if _, ok := npmOK.Load(p); ok {
 		return true
 	}
-	if runNpmWithTimeout([]string{"--version"}, nil, npmConfigTimeout).Code != 0 {
+	if runNpmWithTimeout([]string{"--version"}, []string{"npm_config_logs_max=0"}, npmConfigTimeout).Code != 0 {
 		return false
 	}
 	npmOK.Store(p, true)

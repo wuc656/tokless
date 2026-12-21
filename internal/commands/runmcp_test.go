@@ -57,7 +57,7 @@ func TestInjectCodegraphPathUsesWorkspace(t *testing.T) {
 }
 
 func TestRunMcpStartsMcpWithoutWaitingForCodegraphIndex(t *testing.T) {
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := tempProjectDir(t)
 	log := filepath.Join(binDir, "calls")
 	indexing := filepath.Join(project, "indexing")
@@ -77,6 +77,10 @@ func TestRunMcpStartsMcpWithoutWaitingForCodegraphIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("CODEGRAPH_LOG", log)
 	t.Setenv("CODEGRAPH_INDEXING", indexing)
 	t.Setenv("CODEGRAPH_COMPLETE", complete)
@@ -258,7 +262,7 @@ func TestRunMcpDoesNotSyncExistingCodegraph(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := tempProjectDir(t)
 	log := filepath.Join(binDir, "calls")
 	script := "#!/bin/sh\n" +
@@ -279,6 +283,10 @@ func TestRunMcpDoesNotSyncExistingCodegraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("CODEGRAPH_LOG", log)
 	t.Setenv("TOKLESS_TEST", "")
 	oldDir, err := os.Getwd()
@@ -328,7 +336,7 @@ func TestCodegraphWorkspaceResolvesCursorVariable(t *testing.T) {
 }
 
 func TestRunMcpRepairsUnhealthyExistingCodegraphBeforeLaunch(t *testing.T) {
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := tempProjectDir(t)
 	log := filepath.Join(binDir, "calls")
 	script := "#!/bin/sh\n" +
@@ -350,6 +358,10 @@ func TestRunMcpRepairsUnhealthyExistingCodegraphBeforeLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("CODEGRAPH_LOG", log)
 	t.Setenv("TOKLESS_TEST", "")
 	oldDir, err := os.Getwd()

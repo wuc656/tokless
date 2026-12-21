@@ -271,7 +271,7 @@ func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
 	agents.ProjectLocalDisabled = opts.NoProject
 	defer func() { agents.ProjectLocalDisabled = false }()
-	util.VersionCacheReadOnly = opts.DryRun
+	util.VersionCacheReadOnly = true
 	defer func() { util.VersionCacheReadOnly = false }()
 	if os.Getenv("TOKLESS_INSTALLER_RUN") == "1" {
 		opts.Upgrade = true
@@ -737,6 +737,7 @@ func RunInit(opts InitOptions) int {
 			fullyOK = append(fullyOK, id)
 		}
 	}
+	util.VersionCacheReadOnly = opts.DryRun
 	v := util.GatherVersions()
 	printEquippedAgentTree(fullyOK, tools, v)
 	if !opts.DryRun && util.ProxyAutostartAllowed() && proxyAutostartConfigured() {

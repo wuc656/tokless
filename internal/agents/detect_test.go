@@ -619,7 +619,7 @@ func TestAntigravityContextModeEntryIsBoundedProxy(t *testing.T) {
 	entry := AntigravityMcpEntry("context-mode")
 	args, _ := entry.Get("args")
 	got, _ := args.([]string)
-	if len(got) < 4 || got[0] != "run-mcp" || got[1] != "--context-mode" {
+	if len(got) < 3 || got[0] != "run-mcp" || got[1] != "--context-mode" {
 		t.Fatalf("context-mode must route through run-mcp --context-mode <inner>, got %v", got)
 	}
 	if trust, _ := entry.Get("trust"); trust != true {

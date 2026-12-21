@@ -84,7 +84,7 @@ func TestRunRemoveComplete(t *testing.T) {
 	if util.IsWin {
 		rtkBin += ".exe"
 	}
-	_ = util.WriteFile(rtkBin, "dummy-rtk")
+	_ = os.WriteFile(rtkBin, []byte("dummy-rtk"), 0o755)
 	t.Setenv("PATH", rtkDir+string(filepath.ListSeparator)+t.TempDir())
 
 	calledStopProxy := false

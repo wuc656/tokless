@@ -6,10 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
+func setupFakeCodegraphBinDir(t *testing.T) (prefix, binDir string) {
+	t.Helper()
+	prefix = t.TempDir()
+	binDir = prefix
+	if !util.IsWin {
+		binDir = filepath.Join(prefix, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return prefix, binDir
+}
+
 func TestRunCodegraphIndexHookUsesPlainInit(t *testing.T) {
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := t.TempDir()
 	log := filepath.Join(binDir, "calls")
 	script := "#!/bin/sh\n" +
@@ -23,6 +38,10 @@ func TestRunCodegraphIndexHookUsesPlainInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("CODEGRAPH_LOG", log)
 	t.Setenv("TOKLESS_TEST", "")
 
@@ -51,7 +70,7 @@ func TestRunCodegraphIndexHookUsesPlainInit(t *testing.T) {
 }
 
 func TestRunGrokSessionStartHookUsesWorkspaceCwd(t *testing.T) {
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := t.TempDir()
 	log := filepath.Join(binDir, "calls")
 	script := "#!/bin/sh\n" +
@@ -65,6 +84,10 @@ func TestRunGrokSessionStartHookUsesWorkspaceCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("CODEGRAPH_LOG", log)
 	input := `{"cwd":"` + project + `"}`
 	read, write, err := os.Pipe()
@@ -111,7 +134,7 @@ func TestResolveHookProjectDirAcceptsCursorWorkspaceRoots(t *testing.T) {
 }
 
 func TestRunCodegraphIndexHookSkipsExistingIndex(t *testing.T) {
-	binDir := t.TempDir()
+	prefix, binDir := setupFakeCodegraphBinDir(t)
 	project := t.TempDir()
 	log := filepath.Join(binDir, "calls")
 	script := "#!/bin/sh\nexit 1\n"
@@ -128,6 +151,10 @@ func TestRunCodegraphIndexHookSkipsExistingIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	if !util.IsWin {
+		t.Setenv("NPM_CONFIG_PREFIX", prefix)
+	}
 	t.Setenv("CODEGRAPH_LOG", log)
 	t.Setenv("TOKLESS_TEST", "")
 	read, write, err := os.Pipe()

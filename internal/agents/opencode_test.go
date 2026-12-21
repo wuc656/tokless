@@ -435,7 +435,7 @@ func TestOpenCodeDetectRoundSharesAndResets(t *testing.T) {
 		script = "@echo off\r\ntype \"" + verFile + "\"\r\n"
 	} else {
 		binPath = filepath.Join(binDir, "opencode")
-		script = "#!/bin/sh\ncat \"" + verFile + "\"\n"
+		script = "#!/bin/sh\nIFS= read -r v < \"" + verFile + "\" || [ -n \"$v\" ]\nprintf '%s\\n' \"$v\"\n"
 	}
 	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

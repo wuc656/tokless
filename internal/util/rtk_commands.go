@@ -11,6 +11,11 @@ import (
 var rtkCommandPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 var RtkCommandsRunner = exec.Command
 
+// IsRtkCommandName reports whether name is a valid rtk subcommand.
+func IsRtkCommandName(name string) bool {
+	return rtkCommandPattern.MatchString(name)
+}
+
 // RtkCommandsFromHelp parses supported commands from rtk's Commands: block.
 func RtkCommandsFromHelp(help string) []string {
 	commands := map[string]bool{}
@@ -58,7 +63,9 @@ func RtkCommands() ([]string, error) {
 		return nil, fmt.Errorf("rtk binary not found")
 	}
 	for _, args := range [][]string{{"--help"}, {"help"}} {
-		out, err := RtkCommandsRunner(bin, args...).CombinedOutput()
+		cmd := RtkCommandsRunner(bin, args...)
+		HideWindow(cmd)
+		out, err := CappedCombinedOutput(cmd)
 		if commands := RtkCommandsFromHelp(string(out)); len(commands) != 0 {
 			return commands, nil
 		}

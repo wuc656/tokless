@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,6 +145,14 @@ func TestAntigravityShimRoutesPlainCLI(t *testing.T) {
 	if err := os.WriteFile(ensure, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer health.Close()
 	real := "#!/bin/sh\nprintf '%s\\n%s\\n%s\\n' \"$GOOGLE_GEMINI_BASE_URL\" \"$CLOUD_CODE_URL\" \"$*\"\n"
 	if err := os.WriteFile(antigravityRealBinFile(), []byte(real), 0o755); err != nil {
 		t.Fatal(err)
@@ -153,6 +163,9 @@ func TestAntigravityShimRoutesPlainCLI(t *testing.T) {
 		if strings.HasPrefix(line, "TOKLESS=") {
 			lines[i] = "TOKLESS=" + util.ShQuote(ensure)
 		}
+		if strings.HasPrefix(line, "URL=") {
+			lines[i] = "URL=" + util.ShQuote(health.URL)
+		}
 	}
 	if err := os.WriteFile(bin, []byte(strings.Join(lines, "\n")), 0o755); err != nil {
 		t.Fatal(err)
@@ -161,7 +174,7 @@ func TestAntigravityShimRoutesPlainCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v: %s", err, out)
 	}
-	want := proxyTestURL + "\n" + proxyTestURL + "\nprompt with spaces\n"
+	want := health.URL + "\n" + health.URL + "\nprompt with spaces\n"
 	if string(out) != want {
 		t.Fatalf("output = %q, want %q", out, want)
 	}
@@ -178,6 +191,10 @@ func TestAntigravityShimFailsClosed(t *testing.T) {
 	if err := os.WriteFile(ensure, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	real := "#!/bin/sh\nprintf '%s\\n%s\\n%s\\n' \"$GOOGLE_GEMINI_BASE_URL\" \"$CLOUD_CODE_URL\" \"$*\"\n"
+	if err := os.WriteFile(antigravityRealBinFile(), []byte(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	raw, _ := os.ReadFile(bin)
 	lines := strings.Split(string(raw), "\n")
 	for i, line := range lines {
@@ -188,8 +205,12 @@ func TestAntigravityShimFailsClosed(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(strings.Join(lines, "\n")), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(bin, "prompt").CombinedOutput(); err == nil || !strings.Contains(string(out), "Headroom proxy unavailable") {
-		t.Fatalf("run must fail closed: err=%v output=%s", err, out)
+	out, err := exec.Command(bin, "prompt").CombinedOutput()
+	if err != nil {
+		t.Fatalf("fail-open shim must fall back to direct endpoint: err=%v output=%s", err, out)
+	}
+	if !strings.Contains(string(out), antigravityDirectCloudCodeURL) {
+		t.Fatalf("expected direct fallback URL %q in output:\n%s", antigravityDirectCloudCodeURL, out)
 	}
 }
 
@@ -269,6 +290,40 @@ func TestAntigravityIDESettingsCandidatesAllOS(t *testing.T) {
 		if len(paths) != 2 || filepath.Base(paths[0]) != "settings.json" || !strings.Contains(paths[0], "Antigravity IDE") {
 			t.Fatalf("%s candidates = %v", goos, paths)
 		}
+	}
+}
+
+func TestAntigravityWindowsLegacyPercentUpgrades(t *testing.T) {
+	setTestHome(t)
+	oldWin, oldGOOS := util.IsWin, goosForDetect
+	util.IsWin, goosForDetect = true, "windows"
+	t.Cleanup(func() { util.IsWin, goosForDetect = oldWin, oldGOOS })
+	t.Setenv("LOCALAPPDATA", filepath.Join(util.Home(), "50%off", "AppData", "Local"))
+	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "agy", "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agy.exe"), []byte("MZfake-agy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := installAntigravityShim(); err != nil || !changed {
+		t.Fatalf("install: changed=%v err=%v", changed, err)
+	}
+	bin := antigravityBinFile()
+	raw, _ := util.ReadFileSafe(bin)
+	// Legacy launchers wrote the REAL path raw; undo the %% escape for that line.
+	legacy := strings.ReplaceAll(raw, util.BatchEscape(antigravityRealBinFile()), antigravityRealBinFile())
+	if legacy == raw {
+		t.Fatal("REAL path has no % to exercise")
+	}
+	if err := os.WriteFile(bin, []byte(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := installAntigravityShim(); err != nil || !changed {
+		t.Fatalf("legacy launcher not upgraded: changed=%v err=%v", changed, err)
+	}
+	if got, _ := util.ReadFileSafe(bin); got != renderAntigravityShim() {
+		t.Fatalf("launcher not rewritten: %s", got)
 	}
 }
 

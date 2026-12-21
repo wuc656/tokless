@@ -105,12 +105,13 @@ func StartCopilotProxy() error {
 	if err := util.EnsureDir(filepath.Dir(logFile)); err != nil {
 		return err
 	}
-	log, err := os.OpenFile(logFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	log, err := openDaemonLog(logFile)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
 	cmd := exec.Command(bin, args...)
+	util.HideWindow(cmd) // daemon, output to log file
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = copilotChildEnv()
 	if err := proxySpawn(cmd); err != nil {
@@ -119,16 +120,28 @@ func StartCopilotProxy() error {
 	identity, err := verifyIdentityWithRetry(cmd.Process.Pid, bin, args)
 	if err != nil {
 		if identity.Executable == "" {
-			return cleanupUnverifiedChild(cmd.Process, fmt.Errorf("copilot proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err))
+			cause := fmt.Errorf("copilot proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err)
+			if line := lastLogLine(logFile); line != "" {
+				cause = fmt.Errorf("%w: %s", cause, line)
+			}
+			return cleanupUnverifiedChild(cmd.Process, cause)
 		}
 		return fmt.Errorf("copilot proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err)
 	}
 	if err := proxyWrite(pidFile, proxyOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start}); err != nil {
 		return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy ownership record: %w", err))
 	}
+	pidRaw, pidExists := util.ReadFileSafe(pidFile)
 	deadline := proxyNow().Add(headroomProxyReadyTimeout)
 	for proxyNow().Before(deadline) {
+		if err := startupExitError(cmd.Process, "copilot proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+			return err
+		}
 		if !pollProcessIdentity(cmd.Process.Pid, identity, bin, args) {
+			// The child may have exited after the check above; report that instead.
+			if err := startupExitError(cmd.Process, "copilot proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+				return err
+			}
 			return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy identity changed during startup"))
 		}
 		if copilotProxyLiveProbe(proxyProbeTimeout) {

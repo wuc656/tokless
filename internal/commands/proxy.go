@@ -142,7 +142,7 @@ var removeProxyAgentChecked = removeProxyAgentCheckedImpl
 
 func removeProxyAgentImpl(id string) bool {
 	removed := agents.RemoveProxyAgent(id)
-	if removed && proxyAgentWired(id) {
+	if removed && proxyAgentPresent(id) {
 		return false
 	}
 	return removed
@@ -150,7 +150,7 @@ func removeProxyAgentImpl(id string) bool {
 
 func removeProxyAgentCheckedImpl(id string) (bool, error) {
 	removed, err := agents.RemoveProxyAgentChecked(id)
-	if err == nil && removed && proxyAgentWired(id) {
+	if err == nil && removed && proxyAgentPresent(id) {
 		return false, nil
 	}
 	return removed, err
@@ -160,6 +160,12 @@ var proxyAgentWired = proxyAgentWiredImpl
 
 func proxyAgentWiredImpl(id string) bool {
 	return agents.ProxyAgentWired(id)
+}
+
+var proxyAgentPresent = proxyAgentPresentImpl
+
+func proxyAgentPresentImpl(id string) bool {
+	return agents.ProxyAgentPresent(id)
 }
 
 var stopProxy = headroompkg.StopProxy
@@ -317,7 +323,7 @@ func RunProxyUp(opts InitOptions) int {
 			continue
 		}
 		if id == "copilot" {
-			agentsBefore[id] = agents.CopilotProxyWired()
+			agentsBefore[id] = agents.CopilotProxyPresent()
 		} else {
 			agentsBefore[id] = proxyAgentWired(id)
 		}
@@ -473,7 +479,7 @@ func RunProxyDown(opts InitOptions) int {
 	copilotBefore := false
 	var copilotSnapshot agents.CopilotProxySnapshot
 	if contains(proxyAgents, "copilot") {
-		copilotBefore = agents.CopilotProxyWired()
+		copilotBefore = agents.CopilotProxyPresent()
 		if copilotBefore {
 			copilotSnapshot, err = agents.SnapshotCopilotProxy()
 			if err != nil {
@@ -495,7 +501,7 @@ func RunProxyDown(opts InitOptions) int {
 	}
 	autostartBefore := complete && (proxyAutostartEnabled() || proxyAutostartConfigured())
 	restoreCopilotWiring := func() {
-		if copilotBefore && !agents.CopilotProxyWired() {
+		if copilotBefore && !agents.CopilotProxyPresent() {
 			if err := copilotSnapshot.Restore(); err != nil {
 				util.L.Sub("agent restore failed: copilot proxy: " + err.Error())
 			}
@@ -545,7 +551,7 @@ func RunProxyDown(opts InitOptions) int {
 		if id == "copilot" {
 			wiredBefore[id] = copilotBefore
 		} else {
-			wiredBefore[id] = proxyAgentWired(id)
+			wiredBefore[id] = proxyAgentPresent(id)
 		}
 	}
 	for _, id := range proxyAgents {
@@ -616,12 +622,12 @@ func RunProxyDown(opts InitOptions) int {
 			continue
 		}
 		if id == "copilot" {
-			if agents.CopilotProxyWired() {
+			if agents.CopilotProxyPresent() {
 				failed++
 			}
 			continue
 		}
-		if proxyAgentWired(id) {
+		if proxyAgentPresent(id) {
 			failed++
 		}
 	}
@@ -695,10 +701,10 @@ func headroomAgentsWired() bool {
 			continue
 		}
 		if id == "copilot" {
-			if agents.CopilotProxyWired() {
+			if agents.CopilotProxyPresent() {
 				return true
 			}
-		} else if proxyAgentWired(id) {
+		} else if proxyAgentPresent(id) {
 			return true
 		}
 	}

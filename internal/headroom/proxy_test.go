@@ -37,6 +37,8 @@ func isolateProxyOps(t *testing.T) {
 	oldServingPID, oldProcessEnv := proxyServingPIDProbe, proxyProcessEnv
 	oldFind := proxyFindProcess
 	oldDisable := proxyDisableAutostart
+	oldChildExited := proxyChildExited
+	proxyChildExited = func(*os.Process) (bool, string) { return false, "" }
 	proxyDisableAutostart = func() error { return nil }
 	proxyFindProcess = func(pid int) (*os.Process, error) { return &os.Process{Pid: pid}, nil }
 	proxyWait = func(*os.Process) error { return os.ErrProcessDone }
@@ -52,6 +54,7 @@ func isolateProxyOps(t *testing.T) {
 		copilotProxyLiveProbe = oldCopilotProbe
 		proxyServingPIDProbe, proxyProcessEnv = oldServingPID, oldProcessEnv
 		proxyFindProcess = oldFind
+		proxyChildExited = oldChildExited
 		util.SetHomeOverride("")
 		activeBYOKRoutes.Store(nil)
 	})

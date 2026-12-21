@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
@@ -123,28 +125,42 @@ func ConfigureOpenCodeMcp(toolID string) (bool, string) {
 }
 
 func ConfigureOpenCodeMcpV1(toolID string) (changed bool, file string) {
+	changed, file, _ = ConfigureOpenCodeMcpV1Safe(toolID)
+	return changed, file
+}
+
+// ConfigureOpenCodeMcpV1Safe is ConfigureOpenCodeMcpV1 with the foreign-entry
+// refusal surfaced as an error, matching Amp/Codex/Grok.
+func ConfigureOpenCodeMcpV1Safe(toolID string) (changed bool, file string, err error) {
 	p := util.OpenCodePathsResolved()
 	return configureOpenCodeMcp(toolID, p.Config, false)
 }
 
 func ConfigureOpenCodeMcpV2(toolID string) (changed bool, file string) {
+	changed, file, _ = ConfigureOpenCodeMcpV2Safe(toolID)
+	return changed, file
+}
+
+// ConfigureOpenCodeMcpV2Safe is ConfigureOpenCodeMcpV2 with the foreign-entry
+// refusal surfaced as an error, matching Amp/Codex/Grok.
+func ConfigureOpenCodeMcpV2Safe(toolID string) (changed bool, file string, err error) {
 	p := util.OpenCodePathsV2()
 	return configureOpenCodeMcp(toolID, p.Config, true)
 }
 
-func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path string) {
+func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path string, err error) {
 	path = file
 	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
-		return false, path
+		return false, path, nil
 	}
 	raw, exists := util.ReadFileSafe(path)
 	if !exists && util.Exists(path) {
-		return false, path
+		return false, path, nil
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
-			return false, path
+			return false, path, nil
 		}
 		cfg = util.NewOrderedMap()
 	}
@@ -154,7 +170,7 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 	mcp, ok := mapChild(cfg, "mcp")
 	if !ok {
 		if _, exists := cfg.Get("mcp"); exists {
-			return false, path
+			return false, path, nil
 		}
 		mcp = util.NewOrderedMap()
 		cfg.Set("mcp", mcp)
@@ -164,7 +180,7 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 		parent, ok = mapChild(mcp, "servers")
 		if !ok {
 			if _, exists := mcp.Get("servers"); exists {
-				return false, path
+				return false, path, nil
 			}
 			parent = util.NewOrderedMap()
 			mcp.Set("servers", parent)
@@ -173,7 +189,10 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 	command := openCodeMcpCommand(openCodeAgentID(v2), toolID)
 	if entry, has := parent.Get(toolID); has {
 		if em, isMap := entry.(*util.OrderedMap); isMap && openCodeMcpEntryEnabled(em) && openCodeMcpEntryCommandMatches(em, command) {
-			return false, path
+			return false, path, nil
+		}
+		if cmd := mcpEntryCommand(entry); !mcpEntryOwnedIn(parent, toolID) && !openCodeOutdatedMcpCommand(toolID, cmd) {
+			return false, path, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 		}
 	}
 	entry := util.NewOrderedMap()
@@ -185,10 +204,23 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 		entry.Set("enabled", true)
 	}
 	parent.Set(toolID, entry)
-	if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
-		return false, path
+	if err := util.WriteJSONC(path, raw, cfg); err != nil {
+		return false, path, nil
 	}
-	return true, path
+	return true, path, nil
+}
+
+// openCodeOutdatedMcpCommand reports the direct (pre-run-mcp) server command
+// older tokless versions wrote, so configure still heals those entries
+// instead of refusing them as foreign.
+func openCodeOutdatedMcpCommand(toolID string, command []string) bool {
+	switch toolID {
+	case "context-mode":
+		return len(command) == 2 && kiloCommandBase(command[0]) == "context-mode" && command[1] == "serve"
+	case "codegraph":
+		return kiloCodegraphServer(command)
+	}
+	return false
 }
 
 func ensureOpenCodeEnabledProvider(path, provider string) (changed, ok bool) {
@@ -217,7 +249,7 @@ func ensureOpenCodeEnabledProvider(path, provider string) (changed, ok bool) {
 		}
 	}
 	cfg.Set("enabled_providers", append(providers, provider))
-	if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(path, raw, cfg); err != nil {
 		return false, false
 	}
 	return true, true
@@ -271,29 +303,14 @@ func removeOpenCodeMcp(toolID, path string, v2 bool) bool {
 	if !isMap || !openCodeMcpEntryCommandMatches(entry, command) {
 		return false
 	}
-	keyPath := []string{"mcp", toolID}
-	if v2 {
-		keyPath = []string{"mcp", "servers", toolID}
+	parent.Delete(toolID)
+	if v2 && parent.Len() == 0 {
+		mcp.Delete("servers")
 	}
-	next, deleted, err := util.DeleteJSONCNestedKey(raw, keyPath)
-	if err != nil || !deleted {
-		return false
+	if mcp.Len() == 0 {
+		cfg.Delete("mcp")
 	}
-	if v2 && parent.Len() == 1 && !util.JSONCObjectHasComments(next, []string{"mcp", "servers"}) {
-		if trimmed, ok, derr := util.DeleteJSONCNestedKey(next, []string{"mcp", "servers"}); derr == nil && ok {
-			next = trimmed
-		}
-		if mcp.Len() == 1 && !util.JSONCObjectHasComments(next, []string{"mcp"}) {
-			if trimmed, ok, derr := util.DeleteJSONCNestedKey(next, []string{"mcp"}); derr == nil && ok {
-				next = trimmed
-			}
-		}
-	} else if !v2 && mcp.Len() == 1 && !util.JSONCObjectHasComments(next, []string{"mcp"}) {
-		if trimmed, ok, derr := util.DeleteJSONCNestedKey(next, []string{"mcp"}); derr == nil && ok {
-			next = trimmed
-		}
-	}
-	return util.WriteFile(path, next) == nil
+	return util.WriteJSONC(path, raw, cfg) == nil
 }
 
 // --- OpenCode headroom HTTP proxy ---
@@ -441,7 +458,7 @@ func removeOpenCodeProxyLocked() (bool, error) {
 	for id := range stashed {
 		routeIDs["opencode:"+id] = true
 	}
-	pluginWired := openCodeTransportPluginWired()
+	pluginWired := openCodeTransportPluginPresentIn(openCodeV1ConfigTarget())
 	configPath := util.OpenCodePathsResolved().Config
 	configRaw, configExists := util.ReadFileSafe(configPath)
 	retrieveRaw, retrieveExists := util.ReadFileSafe(openCodeRetrieveStatePath())
@@ -498,15 +515,14 @@ func OpenCodeProxySatisfied() bool {
 	return OpenCodeProxyWired()
 }
 
+// openCodeProxyPresent reports a managed transport plugin entry even when it
+// still points at an older Python minor.
+func openCodeProxyPresent() bool {
+	return openCodeTransportPluginPresentIn(openCodeV1ConfigTarget()) && openCodeRetrieveToolDisabled()
+}
+
 func openCodeHeadroomPluginDir() string {
-	p := util.HeadroomPathsResolved()
-	root := filepath.Join(p.Tools, "headroom-ai")
-	if util.IsWin {
-		root = filepath.Join(root, "Lib", "site-packages")
-	} else {
-		root = filepath.Join(root, "lib", "python3.13", "site-packages")
-	}
-	return filepath.Join(root, "headroom", "providers", "opencode", "_dist")
+	return filepath.Join(util.HeadroomSitePackages(), "headroom", "providers", "opencode", "_dist")
 }
 
 // openCodeTransportPluginPath returns the headroom bundle the wrapper imports.
@@ -618,20 +634,35 @@ func openCodeTransportPluginEntryMerged(entry []any, existing any) ([]any, bool)
 	return []any{entry[0], merged}, oldProxy != proxyURL || oldGateway != gateway
 }
 
+// isManagedHeadroomPluginURL reports whether url is the file:// URL of fileName
+// in the managed headroom env under any POSIX Python minor, so entries left on
+// an older minor are still found.
+func isManagedHeadroomPluginURL(url, fileName string) bool {
+	prefix := "file://" + filepath.ToSlash(filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "lib", "python"))
+	minor, ok := strings.CutPrefix(url, prefix)
+	if !ok {
+		return false
+	}
+	minor, ok = strings.CutSuffix(minor, "/site-packages/headroom/providers/opencode/_dist/"+fileName)
+	return ok && minor != "" && !strings.Contains(minor, "/")
+}
+
 func isOpenCodeTransportPluginPathEntry(v any) bool {
 	entry, ok := v.([]any)
 	if !ok || len(entry) != 2 {
 		return false
 	}
 	path, _ := entry[0].(string)
-	return path == openCodeTransportPluginURL()
+	return path == openCodeTransportPluginURL() || isManagedHeadroomPluginURL(path, "tokless-byok.js")
 }
 
 func isOpenCodeTransportPluginEntry(v any) bool {
 	return isOpenCodeTransportPluginEntryFor(openCodeV1ConfigTarget(), v)
 }
 
-func isOpenCodeTransportPluginEntryFor(target openCodeTransportTarget, v any) bool {
+// isOpenCodeTransportPluginManagedEntryFor also accepts an entry left on an
+// older Python minor.
+func isOpenCodeTransportPluginManagedEntryFor(target openCodeTransportTarget, v any) bool {
 	if !isOpenCodeTransportPluginPathEntry(v) {
 		return false
 	}
@@ -642,6 +673,10 @@ func isOpenCodeTransportPluginEntryFor(target openCodeTransportTarget, v any) bo
 	}
 	proxyURL, _ := options.Get("proxyUrl")
 	return proxyURL == util.BYOKGatewayEndpoint() || proxyURL == strings.TrimSuffix(ProxyEndpointFor(target.agentID), "/v1")
+}
+
+func isOpenCodeTransportPluginEntryFor(target openCodeTransportTarget, v any) bool {
+	return isOpenCodeTransportPluginManagedEntryFor(target, v) && v.([]any)[0] == openCodeTransportPluginURL()
 }
 
 // openCodeTransportEntryHasRoutes reports whether a managed plugin entry carries routes or upstreams.
@@ -728,9 +763,6 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 		return false, file
 	}
 	retrieveStateRaw, retrieveStateExists := util.ReadFileSafe(target.retrieveStash)
-	if util.HasJSONCComments(raw) {
-		return false, file
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -747,6 +779,14 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 		tools = util.NewOrderedMap()
 		cfg.Set("tools", tools)
 	}
+	if retrieveStateExists {
+		if _, ok := loadOpenCodeRetrieveStateAt(target.retrieveStash); !ok {
+			// A malformed stash may hold the only record of the user's
+			// original value; never overwrite it with a fresh guess.
+			util.L.Err("opencode: refusing to overwrite malformed retrieve stash: " + target.retrieveStash)
+			return false, file
+		}
+	}
 	if value, ok := tools.Get("headroom_retrieve"); !ok || value != false {
 		var previous any
 		if value, ok := tools.Get("headroom_retrieve"); ok {
@@ -756,6 +796,15 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 			return false, file
 		}
 		tools.Set("headroom_retrieve", false)
+		changed = true
+	} else if !retrieveStateExists {
+		// A pre-existing false is the user's own setting, not Tokless's
+		// suppression. Record it so unwire restores it instead of deleting
+		// it. When a stash already exists this false is Tokless's own (or
+		// already recorded) and the stash must not be overwritten.
+		if err := saveOpenCodeRetrieveStateAt(target.retrieveStash, false); err != nil {
+			return false, file
+		}
 		changed = true
 	}
 	entry := openCodeTransportPluginEntryFor(target)
@@ -822,7 +871,7 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 	if _, ok := cfg.Get("$schema"); !ok {
 		cfg.Set("$schema", "https://opencode.ai/config.json")
 	}
-	if err := util.WriteFile(file, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(file, raw, cfg); err != nil {
 		_ = restoreOpenCodeRetrieveStateAt(target.retrieveStash, retrieveStateRaw, retrieveStateExists)
 		return false, file
 	}
@@ -862,7 +911,7 @@ func openCodeRemoveRetrieveSuppression(cfg *util.OrderedMap) {
 func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 	file := target.file
 	raw, ok := util.ReadFileSafe(file)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -887,8 +936,7 @@ func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 		}
 	}
 	value, hasRetrieveState := loadOpenCodeRetrieveStateAt(target.retrieveStash)
-	suppressed := openCodeRetrieveSuppressed(cfg)
-	if !removed && !hasRetrieveState && !suppressed {
+	if !removed && !hasRetrieveState {
 		return false
 	}
 	if hasRetrieveState {
@@ -898,9 +946,10 @@ func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 			tools := getOrCreateMap(cfg, "tools")
 			tools.Set("headroom_retrieve", value)
 		}
-	} else if suppressed {
-		openCodeRemoveRetrieveSuppression(cfg)
 	}
+	// Without a stash the suppression was never recorded as Tokless's: a
+	// headroom_retrieve=false here is foreign (or a legacy adoption whose
+	// origin is unknowable) and is preserved rather than deleted.
 	if removed {
 		if len(next) == 0 {
 			cfg.Delete("plugin")
@@ -908,7 +957,7 @@ func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 			cfg.Set("plugin", next)
 		}
 	}
-	if err := util.WriteFile(file, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(file, raw, cfg); err != nil {
 		return false
 	}
 	if hasRetrieveState {
@@ -981,7 +1030,20 @@ func loadOpenCodeRetrieveStateAt(path string) (any, bool) {
 		return nil, false
 	}
 	if !state.Present {
-		return nil, true
+		if state.Value == nil {
+			return nil, true
+		}
+		// saveOpenCodeRetrieveStateAt records a boolean false with
+		// present=true, so this shape is defensive: tolerate an
+		// explicit present=false,value=false as the recorded false
+		// rather than treating it as malformed.
+		if b, isBool := state.Value.(bool); isBool && !b {
+			return false, true
+		}
+		return nil, false
+	}
+	if state.Value == nil {
+		return nil, false
 	}
 	return state.Value, true
 }
@@ -1001,9 +1063,9 @@ func openCodeTransportPluginWired() bool {
 	return openCodeTransportPluginWiredIn(openCodeV1ConfigTarget())
 }
 
-func openCodeTransportPluginWiredIn(target openCodeTransportTarget) bool {
+func openCodeTransportPluginFoundIn(target openCodeTransportTarget, match func(openCodeTransportTarget, any) bool) bool {
 	raw, ok := util.ReadFileSafe(target.file)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -1019,11 +1081,21 @@ func openCodeTransportPluginWiredIn(target openCodeTransportTarget) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if isOpenCodeTransportPluginEntryFor(target, entry) {
+		if match(target, entry) {
 			return true
 		}
 	}
 	return false
+}
+
+func openCodeTransportPluginWiredIn(target openCodeTransportTarget) bool {
+	return openCodeTransportPluginFoundIn(target, isOpenCodeTransportPluginEntryFor)
+}
+
+// openCodeTransportPluginPresentIn also accepts a managed entry left on an
+// older Python minor, so resync and unwire still find it.
+func openCodeTransportPluginPresentIn(target openCodeTransportTarget) bool {
+	return openCodeTransportPluginFoundIn(target, isOpenCodeTransportPluginManagedEntryFor)
 }
 
 func openCodeRetrieveToolDisabled() bool {
@@ -1032,7 +1104,7 @@ func openCodeRetrieveToolDisabled() bool {
 
 func openCodeRetrieveToolDisabledIn(target openCodeTransportTarget) bool {
 	raw, ok := util.ReadFileSafe(target.file)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -1095,9 +1167,12 @@ var openCodeVersionPattern = regexp.MustCompile(`(?:^|\s)v?(\d+)\.`)
 
 // OpenCodeMajorVersion returns the major version reported by <bin> --version.
 func OpenCodeMajorVersion(bin string) int {
-	vc := exec.Command(bin, "--version")
-	util.PrepareSysProcAttr(vc, true)
-	out, err := vc.Output()
+	ctx, cancel := context.WithTimeout(context.Background(), util.BinaryHealthyTimeout())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	util.PrepareSysProcAttr(cmd, true)
+	cmd.WaitDelay = time.Second
+	out, err := util.CappedOutput(cmd)
 	if err != nil {
 		return 0
 	}

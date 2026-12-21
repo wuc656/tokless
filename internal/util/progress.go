@@ -418,7 +418,7 @@ func CaptureLogs(fn func() error) (string, error) {
 		return "", fn()
 	}
 	os.Stdout, os.Stderr = w, w
-	var captured strings.Builder
+	var captured CappedBuffer
 	done := make(chan struct{})
 	go func() {
 		buf := make([]byte, 4096)

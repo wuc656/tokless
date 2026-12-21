@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -35,6 +37,9 @@ func runMcpProxyAfterStart(agent, path string, argv, env []string, tool string, 
 func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Reader, output, stderr io.Writer, tool string, afterStart func()) int {
 	exe, args := resolveMcpCommand(path, argv)
 	cmd := exec.Command(exe, args...)
+	util.PrepareCommandForTreeKill(cmd)
+	prepareCmdShim(cmd)
+	util.HideWindow(cmd) // MCP server child, often a cmd /c shim; stdio is piped
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
@@ -42,9 +47,10 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	}
 	cmd.Stdin = input
 	cmd.Stdout = output
-	if err := cmd.Start(); err != nil {
+	if !startMcpChild(cmd) {
 		return 1
 	}
+	defer activeMcpChild.Store(nil)
 	if afterStart != nil {
 		afterStart()
 	}
@@ -81,6 +87,42 @@ func mcpInitializeInstructions(tool string, env []string) func() string {
 	}
 }
 
+// activeMcpChild is the proxy's server while it runs, so a signal handler can
+// kill its process tree before exiting. mcpSpawnMu closes the window between
+// Start and Store when a signal arrives during spawn.
+var (
+	activeMcpChild atomic.Pointer[exec.Cmd]
+	mcpSpawnMu     sync.Mutex
+	mcpSignalSeen  bool
+)
+
+func startMcpChild(cmd *exec.Cmd) bool {
+	mcpSpawnMu.Lock()
+	defer mcpSpawnMu.Unlock()
+	if mcpSignalSeen {
+		return false
+	}
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	activeMcpChild.Store(cmd)
+	return true
+}
+
+var mcpShutdownGrace = 5 * time.Second
+
+func waitExitGrace(cmd *exec.Cmd) int {
+	done := make(chan int, 1)
+	go func() { done <- waitExit(cmd) }()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(mcpShutdownGrace):
+		util.KillProcessTree(cmd)
+		return <-done
+	}
+}
+
 // runBoundedMcpProxy forwards MCP traffic unchanged except an explicit tool allowlist.
 func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowed []string, instructions func() string, afterStart func()) int {
 	stdin, err := cmd.StdinPipe()
@@ -91,9 +133,10 @@ func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowe
 	if err != nil {
 		return 1
 	}
-	if err := cmd.Start(); err != nil {
+	if !startMcpChild(cmd) {
 		return 1
 	}
+	defer activeMcpChild.Store(nil)
 	if afterStart != nil {
 		afterStart()
 	}
@@ -106,7 +149,7 @@ func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowe
 	}()
 	outputErr := scanMcpOutput(stdout, lockedOutput, listIDs, allowed, instructions)
 	_ = stdin.Close() // Upstream EOF must not wait for a client that keeps stdin open.
-	code := waitExit(cmd)
+	code := waitExitGrace(cmd)
 	if outputErr != nil || code != 0 {
 		return 1
 	}

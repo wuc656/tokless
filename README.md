@@ -109,7 +109,7 @@ https://raw.githubusercontent.com/wuc656/tokless/main/docs/installation.md
 
 Two tools run as MCP servers. Headroom and rtk wire through their own mechanisms (proxy, hooks, plugins) — no MCP needed.
 
-Upstream those two expose **12 tools**. Tokless spawns each server through a bounded proxy that filters its tool list, so **7 land in your context — 5 are trimmed automatically**, at install, nothing to configure.
+Upstream those two expose **12 tools**. Tokless spawns each server through a bounded proxy that filters its tool list, so **5 land in your context — 7 are trimmed automatically**, at install, nothing to configure.
 
 ```text
 Tools
@@ -117,11 +117,9 @@ Tools
 │   └── codegraph_explore
 └── Context Mode · 4/4 core tools (v2)
     ├── ctx_execute
-    ├── ctx_batch_execute
-    ├── ctx_execute_file
+    ├── ctx_batch
     ├── ctx_index
-    ├── ctx_search
-    └── ctx_fetch_and_index
+    └── ctx_search
 ```
 
 ### What gets trimmed
@@ -129,7 +127,7 @@ Tools
 | Server | Upstream | Kept | Trimmed | Why |
 | :--- | :---: | :--- | :--- | :--- |
 | CodeGraph | 1 | ✅ 1 | — | one tool, nothing to cut |
-| Context Mode | 11 | ✅ 6 | ❌ `ctx_stats` · `ctx_doctor` · `ctx_upgrade` · `ctx_insight` · `ctx_purge` | diagnostics and package maintenance — not part of a coding turn |
+| Context Mode | 11 | ✅ 4 (v2) | ❌ `ctx_stats` · `ctx_doctor` · `ctx_upgrade` · `ctx_insight` · `ctx_purge` · etc. | diagnostics and package maintenance — not part of a coding turn |
 
 ## Usage
 

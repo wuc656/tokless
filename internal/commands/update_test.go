@@ -104,7 +104,11 @@ func TestRunUpdateToolsFlagLeavesOtherToolsUntouched(t *testing.T) {
 func TestResyncInstructionWiringScopedSkipsUnlisted(t *testing.T) {
 	openCodeUpdateEnv(t)
 	instrPath := util.OpenCodePathsResolved().Instructions
-	const stale = "# notes\n\n## Response Style (caveman)\nstale\n"
+	history := util.ManagedSectionTexts("caveman")
+	if len(history) < 2 {
+		t.Fatal("no historical caveman snapshot")
+	}
+	stale := "# notes\n\n" + history[1] + "\n"
 	write(t, instrPath, stale)
 
 	resyncInstructionWiring("context-mode")
@@ -112,7 +116,7 @@ func TestResyncInstructionWiringScopedSkipsUnlisted(t *testing.T) {
 		t.Fatalf("unlisted instruction tools were resynced:\n%s", raw)
 	}
 	resyncInstructionWiring()
-	if raw, _ := util.ReadFileSafe(instrPath); strings.Contains(raw, "stale") {
+	if raw, _ := util.ReadFileSafe(instrPath); strings.Contains(raw, history[1]) {
 		t.Fatalf("unscoped resync must refresh the stale body:\n%s", raw)
 	}
 }

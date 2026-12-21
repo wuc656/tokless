@@ -249,7 +249,17 @@ func configureOpenCodeProxyV2CoreLocked(manageTransport bool) (changed bool, fil
 		Providers: providers,
 		Lane:      openCodeV2LaneStashFor(providers, mirrorFile),
 	}); err != nil {
-		return false, file, errors.Join(fmt.Errorf("record OpenCode v2 BYOK stash"), rollbackRoutes())
+		errs := []error{fmt.Errorf("record OpenCode v2 BYOK stash"), rollbackRoutes()}
+		if err := restoreCodexConfig(file, configRaw, configExists); err != nil {
+			errs = append(errs, err)
+		}
+		if err := restoreOpenCodeRetrieveStateAt(target.retrieveStash, retrieveRaw, retrieveExists); err != nil {
+			errs = append(errs, err)
+		}
+		if err := restoreCodexConfig(stashPath, stashRaw, stashExists); err != nil {
+			errs = append(errs, err)
+		}
+		return false, file, errors.Join(errs...)
 	}
 	mirrorChanged, ok := syncOpenCodeV2BYOKFor(byoks, mirrorFile, "opencode2:", false)
 	if !ok {
@@ -426,7 +436,7 @@ func removeOpenCodeProxyV2Locked() (bool, error) {
 		mirrorRemoved = mirrorRemoved || removed
 	}
 	pluginRemoved := removeOpenCodeTransportPluginIn(target)
-	if !pluginRemoved && openCodeTransportPluginWiredIn(target) {
+	if !pluginRemoved && openCodeTransportPluginPresentIn(target) {
 		var errs []error
 		for path, raw := range providerFiles {
 			if err := util.WriteFile(path, raw); err != nil {

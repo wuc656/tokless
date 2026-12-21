@@ -316,35 +316,35 @@ func TestClaudeProxyRefusesUnparseableConfig(t *testing.T) {
 	}
 }
 
-func TestClaudeProxyRefusesJSONCConfig(t *testing.T) {
+func TestClaudeProxyKeepsJSONCConfig(t *testing.T) {
 	claudeProxyTestHome(t)
 	settings := util.ClaudeCodePaths().Settings
 	seed := "{\n  // user comment\n  \"env\": {}\n}\n"
 	if err := util.WriteFile(settings, seed); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureClaudeProxy(); changed {
-		t.Fatal("JSONC settings must not be rewritten")
+	if changed, _ := ConfigureClaudeProxy(); !changed {
+		t.Fatal("JSONC settings must be wired in place")
 	}
 	raw, _ := util.ReadFileSafe(settings)
-	if raw != seed {
-		t.Fatalf("JSONC settings changed:\n%s", raw)
+	if !strings.Contains(raw, "// user comment") || !strings.Contains(raw, "ANTHROPIC_BASE_URL") {
+		t.Fatalf("JSONC settings lost comment or wiring:\n%s", raw)
 	}
 }
 
-func TestClaudeMcpRefusesJSONCConfig(t *testing.T) {
+func TestClaudeMcpKeepsJSONCConfig(t *testing.T) {
 	claudeProxyTestHome(t)
 	path := util.ClaudeCodePaths().GlobalJSON
 	seed := "{\n  // user comment\n  \"mcpServers\": {}\n}\n"
 	if err := util.WriteFile(path, seed); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureClaudeMcp("context-mode"); changed {
-		t.Fatal("JSONC MCP config must not be rewritten")
+	if changed, _ := ConfigureClaudeMcp("context-mode"); !changed {
+		t.Fatal("JSONC MCP config must be wired in place")
 	}
 	raw, _ := util.ReadFileSafe(path)
-	if raw != seed {
-		t.Fatalf("JSONC MCP config changed:\n%s", raw)
+	if !strings.Contains(raw, "// user comment") || !strings.Contains(raw, `"context-mode"`) {
+		t.Fatalf("JSONC MCP config lost comment or entry:\n%s", raw)
 	}
 }
 
@@ -1210,7 +1210,7 @@ func TestOpenCodeProxyScenarios(t *testing.T) {
 				`"prov-a"`,
 				`"baseURL": "https://api.provider-a.test/v1"`,
 				`"plugin"`,
-				`"proxyUrl": "http://127.0.0.1:8787"`,
+				`"proxyUrl":"http://127.0.0.1:8787"`,
 				`"theme": "dark"`,
 			}},
 		{name: "second inject idempotent", seed: byokSeed, preConfigure: true,
@@ -1465,8 +1465,6 @@ func readProxyTestFile(t *testing.T, path string) string {
 func TestOmpProxyConfigureDoesNotInsertUnderOpenAISibling(t *testing.T) {
 	ompProxyTestHome(t)
 	raw := `providers:
-  headroom:
-    name: Headroom
   openai:
     baseUrl: https://api.openai.com/v1
 models:
@@ -1476,15 +1474,17 @@ models:
 	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
 		t.Fatal(err)
 	}
-	ConfigureOmpProxy()
+	if changed, _ := ConfigureOmpProxy(); !changed {
+		t.Fatal("configure did not change")
+	}
 	got, ok := util.ReadFileSafe(ompModelsFile())
 	if !ok {
 		t.Fatal("models.yml missing")
 	}
-	if !strings.Contains(got, "  headroom:\n    name: Headroom\n    apiKey: tokless") {
-		t.Fatalf("headroom provider not updated:\n%s", got)
+	if !strings.Contains(got, "  headroom:\n    baseUrl: "+proxyTestURL+"/v1") {
+		t.Fatalf("headroom provider not inserted:\n%s", got)
 	}
-	if strings.Contains(got, "    baseUrl: "+proxyTestURL+"\nmodels:") {
+	if strings.Contains(got, "    baseUrl: "+proxyTestURL+"/v1\nmodels:") {
 		t.Fatalf("baseUrl inserted outside provider mapping:\n%s", got)
 	}
 	if !strings.Contains(got, "  openai:\n    baseUrl: https://api.openai.com/v1") {
@@ -1495,12 +1495,6 @@ models:
 func TestOmpProxyRemoveChainsModelTransforms(t *testing.T) {
 	ompProxyTestHome(t)
 	raw := `providers:
-  headroom:
-    baseUrl: ` + proxyTestURL + `/v1
-    apiKey: tokless
-    api: openai-completions
-    discovery:
-      type: openai-models-list
   anthropic:
     baseUrl: ` + proxyTestURL + `
 models:
@@ -1599,7 +1593,7 @@ models:
 
 func TestOmpProxyRemoveReportsWriteFailure(t *testing.T) {
 	ompProxyTestHome(t)
-	if err := util.WriteFile(ompModelsFile(), ompProxySeed(false)); err != nil {
+	if err := util.WriteFile(ompModelsFile(), "models:\n  claude-sonnet:\n    id: claude-sonnet\n"); err != nil {
 		t.Fatal(err)
 	}
 	if changed, _ := ConfigureOmpProxy(); !changed {
@@ -1608,11 +1602,21 @@ func TestOmpProxyRemoveReportsWriteFailure(t *testing.T) {
 	oldWrite := ompWriteFile
 	ompWriteFile = func(string, string) error { return os.ErrPermission }
 	t.Cleanup(func() { ompWriteFile = oldWrite })
-	if !RemoveOmpProxy() {
-		t.Fatal("remove should restore role state even when model write fails")
+	if RemoveOmpProxy() {
+		t.Fatal("remove must not report success when writes fail")
 	}
 	if !OmpProxyWired() {
 		t.Fatal("proxy wiring changed despite write failure")
+	}
+	if !util.Exists(ompRoleStateFile()) {
+		t.Fatal("role state deleted after failed restore write")
+	}
+	ompWriteFile = oldWrite
+	if !RemoveOmpProxy() || OmpProxyWired() {
+		t.Fatal("retry should remove wiring")
+	}
+	if util.Exists(ompRoleStateFile()) {
+		t.Fatal("role state kept after successful remove")
 	}
 }
 
@@ -2581,7 +2585,7 @@ func TestClaudeTakeoverPreservesUserModelPin(t *testing.T) {
 		t.Fatal("expected takeover write")
 	}
 	raw, _ := util.ReadFileSafe(settings)
-	if !strings.Contains(raw, `"ANTHROPIC_MODEL": "user-model-x"`) {
+	if !strings.Contains(raw, `"ANTHROPIC_MODEL":"user-model-x"`) {
 		t.Fatalf("takeover clobbered user model pin:\n%s", raw)
 	}
 	if strings.Contains(raw, "qwen3.8-max") {
@@ -2601,8 +2605,8 @@ func TestClaudeTakeoverPreservesUserBYOKRouteAndModel(t *testing.T) {
 	}
 	raw, _ := util.ReadFileSafe(settings)
 	for _, want := range []string{
-		`"ANTHROPIC_MODEL": "glm-5.3-flash"`,
-		`"ANTHROPIC_BASE_URL": "http://127.0.0.1:8787"`,
+		`"ANTHROPIC_MODEL":"glm-5.3-flash"`,
+		`"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787"`,
 		`x-headroom-base-url: https://api.provider.test/api`,
 		`X-User: keep`,
 	} {
@@ -2658,7 +2662,7 @@ func TestClaudeRestoreKeepsUserCredentialEdits(t *testing.T) {
 		t.Fatal("expected restore")
 	}
 	raw, _ := util.ReadFileSafe(settings)
-	if !strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN": "user-edited-token"`) || strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN": "original-key"`) {
+	if !strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN":"user-edited-token"`) || strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN":"original-key"`) {
 		t.Fatalf("restore overwrote user credential edit:\n%s", raw)
 	}
 }

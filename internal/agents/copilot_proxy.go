@@ -382,10 +382,8 @@ func ConfigureCopilotProxy() (bool, string) {
 func ConfigureCopilotAllProxy() bool {
 	copilotProxyOperationMu.Lock()
 	defer copilotProxyOperationMu.Unlock()
-	cliRequired := CopilotCLIProxyApplicable()
-	vsCodeRequired := CopilotVSCodeProxyApplicable()
 	_, _ = configureCopilotProxyLocked()
-	return (!cliRequired || CopilotCLIProxyWired()) && (!vsCodeRequired || CopilotVSCodeProxyWired())
+	return CopilotProxyWired()
 }
 
 func configureCopilotProxyLocked() (bool, string) {
@@ -422,6 +420,12 @@ func configureCopilotProxyLocked() (bool, string) {
 			return false, file
 		}
 		changed = changed || vsChanged
+		if CopilotVSCodeProxyApplicable() && !CopilotVSCodeProxyWired() {
+			if err := restoreCopilotProxyFiles(snapshot); err != nil {
+				util.L.Err("copilot proxy rollback failed: " + err.Error())
+			}
+			return false, file
+		}
 	}
 	return changed || CopilotProxyWired(), file
 }
@@ -487,7 +491,7 @@ func snapshotCopilotProxyFiles() ([]copilotProxyFileSnapshot, error) {
 			if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("refusing Copilot proxy snapshot path %s", path)
 			}
-			contents, err := os.ReadFile(path)
+			contents, err := util.ReadFileRetry(path)
 			if err != nil {
 				return nil, err
 			}
@@ -646,7 +650,25 @@ func removeCopilotProxyLocked() bool {
 	return removedCLI || removedVSCode || cliWiredBefore || vsCodeWiredBefore
 }
 
+// CopilotProxyWired is the verify predicate for ConfigureCopilotAllProxy:
+// every applicable surface must be wired, matching what wire writes. One
+// wired surface out of two applicable ones is not wired. With no applicable
+// surface it is false, not vacuously true.
 func CopilotProxyWired() bool {
+	cliApplicable := CopilotCLIProxyApplicable()
+	vsCodeApplicable := CopilotVSCodeProxyApplicable()
+	if !cliApplicable && !vsCodeApplicable {
+		return false
+	}
+	return (!cliApplicable || CopilotCLIProxyWired()) &&
+		(!vsCodeApplicable || CopilotVSCodeProxyWired())
+}
+
+// CopilotProxyPresent reports whether any surface carries tokless wiring,
+// including a partial state CopilotProxyWired rejects. Presence/removal
+// paths should use this so a half-wired install is still unwired, while
+// verify paths use CopilotProxyWired.
+func CopilotProxyPresent() bool {
 	return CopilotCLIProxyWired() || CopilotVSCodeProxyWired()
 }
 
@@ -718,7 +740,7 @@ func detectCopilotVSCodeProxy() (ProxyConfigState, string) {
 	if !vscodeExtensionInstalled("github.copilot-chat") {
 		return ProxyStateAbsent, "Copilot Chat extension absent"
 	}
-	raw, err := os.ReadFile(copilotVSCodeSettingsFile())
+	raw, err := util.ReadFileRetry(copilotVSCodeSettingsFile())
 	if os.IsNotExist(err) {
 		return ProxyStateUnconfigured, "VS Code settings not configured"
 	}
@@ -759,7 +781,7 @@ func configureCopilotVSCodeSettingsLocked() (bool, error) {
 		return false, nil
 	}
 	path := copilotVSCodeSettingsFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
@@ -840,7 +862,7 @@ func removeCopilotVSCode() (bool, error) {
 
 func removeCopilotVSCodeLocked() (bool, error) {
 	path := copilotVSCodeSettingsFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}

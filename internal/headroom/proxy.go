@@ -1030,7 +1030,7 @@ func StartProxy() error {
 	if err := util.EnsureDir(filepath.Dir(logFile)); err != nil {
 		return err
 	}
-	log, err := os.Create(logFile)
+	log, err := openDaemonLog(logFile)
 	if err != nil {
 		return err
 	}
@@ -1048,6 +1048,9 @@ func StartProxy() error {
 	pid := cmd.Process.Pid
 	identity, err := verifyIdentityWithRetry(pid, bin, args)
 	if err != nil {
+		if line := lastLogLine(logFile); line != "" {
+			err = fmt.Errorf("%w: %s", err, line)
+		}
 		if identity.Executable == "" {
 			return cleanupUnverifiedChild(cmd.Process, fmt.Errorf("headroom proxy startup identity unavailable; refusing to signal pid %d: %w", pid, err))
 		}
@@ -1063,14 +1066,24 @@ func StartProxy() error {
 		return rollbackProxyWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("headroom proxy ownership record: %w", err))
 	}
 	util.L.Sub("headroom proxy on " + ProxyURL() + " (semantic cache off; log: " + logFile + ")")
+	pidRaw, pidExists := util.ReadFileSafe(pidFile)
 	deadline := proxyNow().Add(headroomProxyReadyTimeout)
 	for proxyNow().Before(deadline) {
+		if err := startupExitError(cmd.Process, "headroom proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+			return err
+		}
 		identityOK := pollProcessIdentity(pid, identity, bin, args)
+		if !identityOK {
+			if err := startupExitError(cmd.Process, "headroom proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+				return err
+			}
+		}
 		if proxyLiveZProbe(proxyProbeTimeout) && identityOK {
 			if err := persistProxyRuntime(port); err != nil {
 				return rollbackProxyWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("headroom proxy runtime record: %w", err))
 			}
 			util.L.Ok("headroom proxy ready")
+			proxyStarted = true
 			byokStarted = false
 			return nil
 		}
@@ -1359,6 +1372,42 @@ func PurgeStopProxy() error {
 
 // clearProxyRuntime drops the persisted runtime after daemon resources are gone.
 func clearProxyRuntime() error { return util.ClearHeadroomProxyRuntime() }
+
+var proxyChildExited = childExited
+
+func lastLogLine(path string) string {
+	raw, _ := util.ReadFileSafe(path)
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	if len(line) > 300 {
+		line = strings.ToValidUTF8(line[:300], "")
+	}
+	return line
+}
+
+// startupExitError returns nil while proc is alive. Once the child has exited,
+// it reports the exit with the last log line and removes pidFile only when it
+// still holds this start's record, without signalling the possibly-reused PID.
+func startupExitError(proc *os.Process, name, pidFile, pidRaw string, pidExists bool, logFile string) error {
+	exited, status := proxyChildExited(proc)
+	if !exited {
+		return nil
+	}
+	msg := name + " exited during startup"
+	if status != "" {
+		msg += " (" + status + ")"
+	}
+	if line := lastLogLine(logFile); line != "" {
+		msg += ": " + line
+	}
+	err := errors.New(msg + " — see " + logFile)
+	if pidExists && proxyFileMatches(pidFile, pidRaw, pidExists) {
+		if rmErr := os.Remove(pidFile); rmErr != nil && !os.IsNotExist(rmErr) {
+			err = errors.Join(err, fmt.Errorf("remove ownership record: %w", rmErr))
+		}
+	}
+	return err
+}
 
 // cleanupLegacyRouteState removes the retired per-key route proxy state.
 func cleanupLegacyRouteState() {

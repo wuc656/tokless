@@ -1,7 +1,7 @@
 package util
 
 import (
-	_ "embed"
+	"embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,22 +102,52 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 			}
 			continue
 		}
-		want := CursorProjectRuleContent(spec)
-		if existing, readErr := os.ReadFile(path); readErr == nil {
-			if string(existing) == want || !IsToklessCursorRuleContent(string(existing), spec) {
+		// Existing rule or symlink, dangling included: never write through it.
+		if _, err := os.Lstat(path); err == nil {
+			want := CursorProjectRuleContent(spec)
+			if existing, readErr := os.ReadFile(path); readErr == nil && string(existing) != want && IsToklessCursorRuleContent(string(existing), spec) {
+				if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
+					return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
+				}
+			}
+			continue
+		}
+		if err := createCursorRuleFile(path, CursorProjectRuleContent(spec)); err != nil {
+			if os.IsExist(err) {
+				// Appeared after the check above (or a symlink was
+				// planted): never overwrite, never follow.
 				continue
 			}
-		}
-		if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
 			return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
 		}
 	}
 	return true, nil
 }
 
+// createCursorRuleFile creates path with content, failing with an IsExist
+// error if anything already sits at path. O_EXCL does not follow a symlink
+// planted at path, dangling included. A write error removes the partial
+// file; a crash mid-write does not, and later runs skip that rule.
+func createCursorRuleFile(path, content string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
 var legacySectionsByOwner = map[string][]string{
 	"principles":   {"## Surgical Coding (principles)", "## 1. Principles", "## Principles", "## Principles (craft)"},
-	"caveman":      {"## Terse Output (caveman)", "## 2. Response Style", "## Response Style (caveman)", "## Voice (caveman)"},
+	"caveman":      {"## Terse Output (caveman)", "## 2. Response Style", "## Response Style (caveman)", "## Voice (caveman)", "## Style"},
 	"ponytail":     {"## Minimal Diff (ponytail)", "## 3. Build Discipline", "## Build Discipline (ponytail)", "## Reuse Ladder (ponytail)", "## Lazy Ladder (ponytail)"},
 	"codegraph":    {"## 4. Code Search", "## Codegraph", "## Code Index (codegraph)"},
 	"context-mode": {"## 5. Context Control", "## Context Tools", "## Context Tools (context-mode)"},
@@ -176,32 +206,125 @@ func stripHeading(body, heading string) string {
 //go:embed agent_instructions.md
 var agentInstructionsTemplate string
 
-// instructionIndexSection returns the index / summary section at the top.
 func instructionIndexSection() string {
-	raw := normalizedAgentInstructions()
-	idx := strings.Index(raw, "\n## ")
-	if idx < 0 {
-		return strings.TrimRight(raw, "\n")
-	}
-	return strings.TrimRight(raw[:idx], "\n")
+	return instructionPreambleIn(agentInstructionsTemplate)
 }
 
-// instructionSection extracts the section for owner from agent_instructions.md.
-func instructionSection(owner string) string {
-	heading, ok := SectionsByOwner[owner]
-	if !ok {
-		return ""
-	}
-	raw := normalizedAgentInstructions()
-	idx := strings.Index(raw, heading)
+func instructionPreambleIn(template string) string {
+	body := strings.TrimRight(strings.ReplaceAll(template, "\r\n", "\n"), "\n")
+	idx := strings.Index(body, "\n## ")
 	if idx < 0 {
+		return body
+	}
+	return strings.TrimRight(body[:idx], "\n")
+}
+
+// legacyV03IndexPreamble is the overview text shipped before the skills/tools split.
+const legacyV03IndexPreamble = `# Agent Instructions
+
+Apply on every coding task:
+
+- **Principles** — think, simplify, edit surgically, verify.
+- **Response Style (caveman)** — terse prose, full technical accuracy.
+- **Build Discipline (ponytail)** — reuse first, write only what must exist.
+- **Code Index (codegraph)** — one call for structure, flows, dependencies.
+- **Context Tools (context-mode)** — keep raw bytes out, derive answers in-sandbox.`
+
+const legacyToolsOnlyIndexPreamble = `# Agent Instructions
+
+Apply on every coding task:
+
+**Tools (call):**
+- Code Index (codegraph) — MCP codegraph_explore for structure, flows, dependencies.
+- Context Tools (context-mode) — MCP ctx_* for large, uncertain, multi-source analysis.`
+
+// ManagedIndexPreambles returns every exact overview preamble tokless has written.
+func ManagedIndexPreambles() []string {
+	out := []string{instructionIndexSection()}
+	entries, _ := instructionsHistory.ReadDir("instructions_history")
+	for _, e := range entries {
+		raw, _ := instructionsHistory.ReadFile("instructions_history/" + e.Name())
+		if s := instructionPreambleIn(string(raw)); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if !slices.Contains(out, legacyV03IndexPreamble) {
+		out = append(out, legacyV03IndexPreamble)
+	}
+	if !slices.Contains(out, legacyToolsOnlyIndexPreamble) {
+		out = append(out, legacyToolsOnlyIndexPreamble)
+	}
+	return out
+}
+
+// ManagedSectionText returns the exact rendered section for an owner.
+func ManagedSectionText(owner string) string {
+	return instructionSection(owner)
+}
+
+// instructionsHistory holds each distinct agent_instructions.md a release shipped.
+//
+//go:embed instructions_history/*.md
+var instructionsHistory embed.FS
+
+// ManagedSectionTexts returns the current section text for owner, then every
+// distinct text a released version wrote, so older blocks still match exactly.
+func ManagedSectionTexts(owner string) []string {
+	out := []string{instructionSection(owner)}
+	entries, _ := instructionsHistory.ReadDir("instructions_history")
+	for _, e := range entries {
+		raw, _ := instructionsHistory.ReadFile("instructions_history/" + e.Name())
+		if s := sectionIn(string(raw), owner); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func instructionSection(owner string) string {
+	return sectionIn(agentInstructionsTemplate, owner)
+}
+
+// sectionIn extracts owner's section from one agent_instructions.md text.
+func sectionIn(template, owner string) string {
+	markers := SectionMarkers(owner)
+	if len(markers) == 0 {
 		return ""
 	}
-	rest := raw[idx:]
+	body := strings.TrimRight(strings.ReplaceAll(template, "\r\n", "\n"), "\n")
+	start := -1
+	for _, marker := range markers {
+		if idx := findHeadingLine(body, marker); idx >= 0 {
+			start = idx
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	rest := body[start:]
 	if idx := strings.Index(rest[1:], "\n## "); idx >= 0 {
 		return strings.TrimRight(rest[:idx+1], "\n")
 	}
 	return strings.TrimRight(rest, "\n")
+}
+
+func findHeadingLine(body, heading string) int {
+	for offset := 0; offset < len(body); {
+		nl := strings.IndexByte(body[offset:], '\n')
+		line := body[offset:]
+		if nl >= 0 {
+			line = body[offset : offset+nl]
+		}
+		if line == heading {
+			return offset
+		}
+		if nl < 0 {
+			break
+		}
+		offset += nl + 1
+	}
+	return -1
 }
 
 func normalizedAgentInstructions() string {

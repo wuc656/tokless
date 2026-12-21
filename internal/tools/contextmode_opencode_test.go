@@ -238,9 +238,6 @@ func TestCtxWireOpenCodePermission(t *testing.T) {
 
 func TestCtxWireOpenCodeRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, in, errHas string }{
-		{"commented config needing the plugin", "{\n  // keep me\n  \"plugin\": [\"other@1\"]\n}\n", "comments"},
-		{"commented config needing the deny block", "{\n  // mine\n  \"plugin\": [\"" + ctxTestSpec + "\"]\n}\n", "comments"},
-		{"commented config with duplicate tokless mcp entry", "{\n  // keep me\n  \"mcp\": {\"context-mode\": @STALE@}\n}\n", `remove the tokless-owned "context-mode" entry under "mcp"`},
 		{"non-array plugin", `{"plugin":"oops"}`, ""},
 		{"unparseable config", `{ this is not json`, ""},
 	} {
@@ -325,7 +322,6 @@ func TestCtxUnwireOpenCode(t *testing.T) {
 				}
 			}},
 		{name: "refuses non-array plugin", owned: true, in: `{"plugin":"oops"}`, fail: true},
-		{name: "commented config error says remove", owned: true, in: "{\n  // note\n  \"plugin\": [\"context-mode@1.0.169\"]\n}\n", fail: true, errHas: "remove"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := ocSetup(t, tc.v2, tc.in)

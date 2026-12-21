@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -288,16 +289,17 @@ func toklessArgIndex(args []any) int {
 
 func cursorIsToklessCommand(command any) bool {
 	s, ok := command.(string)
-	if !ok {
-		return false
-	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(s, "\\", "/")))
-	switch base {
-	case "tokless", "tokless.exe", "tokless-linux", "tokless-linux-x64", "tokless-linux-arm64", "tokless-darwin", "tokless-darwin-x64", "tokless-darwin-arm64", "tokless-windows", "tokless-windows-x64.exe":
+	return ok && util.IsToklessBinary(s)
+}
+
+// cursorIsToklessHookBinary also recognizes stale local build names
+// (tokless-new, tokless-final, ...) left in persisted hook entries.
+func cursorIsToklessHookBinary(s string) bool {
+	if util.IsToklessBinary(s) {
 		return true
-	default:
-		return strings.HasPrefix(strings.ToLower(base), "tokless")
 	}
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(s, `\`, `/`)))
+	return strings.HasPrefix(base, "tokless-") || strings.HasPrefix(base, "tokless_")
 }
 
 func stringArgs(args []any) []string {
@@ -393,9 +395,6 @@ func ConfigureCursorMcp(toolID string) (bool, string) {
 	for _, target := range targets {
 		p := target.path
 		raw, exists := util.ReadFileSafe(p)
-		if exists && hasJSONCComment(raw) {
-			return false, p
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil && exists && strings.TrimSpace(raw) != "" {
 			return false, p
@@ -416,7 +415,11 @@ func ConfigureCursorMcp(toolID string) (bool, string) {
 			continue
 		}
 		servers.Set(toolID, desired)
-		preparedFiles = append(preparedFiles, prepared{path: p, before: raw, after: util.StringifyJSON(cfg), changed: true, exists: exists})
+		after, err := util.EditJSONC(raw, cfg)
+		if err != nil {
+			return false, p
+		}
+		preparedFiles = append(preparedFiles, prepared{path: p, before: raw, after: after, changed: true, exists: exists})
 	}
 	changed := false
 	for _, file := range preparedFiles {
@@ -454,9 +457,6 @@ func RemoveCursorMcp(toolID string) bool {
 		if !ok {
 			continue
 		}
-		if hasJSONCComment(raw) {
-			return false
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil {
 			return false
@@ -470,14 +470,18 @@ func RemoveCursorMcp(toolID string) bool {
 			continue
 		}
 		want := cursorMcpEntryFor(toolID, target.bridge)
-		if !cursorEntryMatches(v, want) && !cursorPreHostFlagEntryMatches(v, want) {
+		if !cursorEntryMatches(v, want) && !cursorPreHostFlagEntryMatches(v, want) && !cursorStaleToklessEntryMatches(v, want) && !cursorLegacyEntryMatches(v, want) {
 			return false
 		}
 		servers.Delete(toolID)
 		if servers.Len() == 0 {
 			cfg.Delete("mcpServers")
 		}
-		files = append(files, prepared{target.path, raw, util.StringifyJSON(cfg), true})
+		after, err := util.EditJSONC(raw, cfg)
+		if err != nil {
+			return false
+		}
+		files = append(files, prepared{target.path, raw, after, true})
 	}
 	if len(files) == 0 {
 		return false
@@ -524,7 +528,7 @@ func cursorMcpHas(toolID string, anyShape bool) bool {
 		}
 		v, ok := servers.Get(toolID)
 		want := cursorMcpEntryFor(toolID, target.bridge)
-		if !ok || !(cursorEntryMatches(v, want) || anyShape && cursorPreHostFlagEntryMatches(v, want)) {
+		if !ok || !(cursorEntryMatches(v, want) || anyShape && (cursorStaleToklessEntryMatches(v, want) || cursorPreHostFlagEntryMatches(v, want))) {
 			return false
 		}
 	}
@@ -632,7 +636,7 @@ func cursorCodegraphHookCommandFor(bridge bool) string {
 	if util.IsWin {
 		path = cursorWindowsCommandArg(path)
 	} else {
-		path = cursorPOSIXCommandArg(path)
+		path = util.ShQuote(path)
 	}
 	return strings.Join(append([]string{path}, args...), " ")
 }
@@ -654,17 +658,13 @@ func cursorProjectRulesHookCommandFor(bridge bool) string {
 	if util.IsWin {
 		path = cursorWindowsCommandArg(path)
 	} else {
-		path = cursorPOSIXCommandArg(path)
+		path = util.ShQuote(path)
 	}
 	return strings.Join(append([]string{path}, args...), " ")
 }
 
 func cursorWindowsCommandArg(arg string) string {
 	return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
-}
-
-func cursorPOSIXCommandArg(arg string) string {
-	return `'` + strings.ReplaceAll(arg, `'`, `'\''`) + `'`
 }
 
 func cursorOwnedCodegraphHookEntry(v any) bool {
@@ -676,6 +676,17 @@ func cursorOwnedCodegraphHookEntryFor(v any, want string) bool {
 		return false
 	}
 	if e.Len() != 1 {
+		return false
+	}
+	command, ok := e.Get("command")
+	return ok && command == want
+}
+
+// cursorCodegraphHookEntryMatchesFor reports whether a hook entry exactly
+// matches one canonical Tokless CodeGraph hook command.
+func cursorCodegraphHookEntryMatchesFor(entry any, want string) bool {
+	e, ok := entry.(*util.OrderedMap)
+	if !ok || e.Len() != 1 {
 		return false
 	}
 	command, ok := e.Get("command")
@@ -698,6 +709,9 @@ func cursorCodegraphHookEntryMatches(entry any) bool {
 		return false
 	}
 	parts := util.SplitCommand(cmdStr)
+	if len(parts) == 0 {
+		return false
+	}
 	if strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\`, `/`))) == "wsl.exe" {
 		sep := -1
 		for i := 1; i < len(parts); i++ {
@@ -709,13 +723,13 @@ func cursorCodegraphHookEntryMatches(entry any) bool {
 		if sep < 0 || sep+3 != len(parts)-1 {
 			return false
 		}
-		return cursorIsToklessCommand(parts[sep+1]) &&
+		return cursorIsToklessHookBinary(parts[sep+1]) &&
 			parts[sep+2] == "cursor-hook" && parts[sep+3] == "codegraph-index"
 	}
 	if len(parts) != 3 {
 		return false
 	}
-	return cursorIsToklessCommand(parts[0]) &&
+	return cursorIsToklessHookBinary(parts[0]) &&
 		parts[1] == "cursor-hook" && parts[2] == "codegraph-index"
 }
 
@@ -727,6 +741,49 @@ func HasCursorCodegraphIndexHook() bool {
 	for _, path := range cursorHooksFiles() {
 		if !hasCursorCodegraphIndexHook(path) {
 			return false
+		}
+	}
+	return true
+}
+
+// HasCursorCodegraphIndexHookCanonical reports whether both required Cursor
+// lifecycle events contain exactly one canonical tokless CodeGraph hook.
+func HasCursorCodegraphIndexHookCanonical() bool {
+	for _, path := range cursorHooksFiles() {
+		want := cursorCodegraphHookCommandFor(cursorTargetBridge(path))
+		raw, ok := util.ReadFileSafe(path)
+		if !ok {
+			return false
+		}
+		cfg := util.TryParseJsonc(raw)
+		if cfg == nil {
+			return false
+		}
+		hooks, ok := cursorMcpMapReadKey(cfg, "hooks")
+		if !ok {
+			return false
+		}
+		for _, event := range []string{"sessionStart", "workspaceOpen"} {
+			value, ok := hooks.Get(event)
+			if !ok {
+				return false
+			}
+			entries, ok := value.([]any)
+			if !ok {
+				return false
+			}
+			owned, canonical := 0, 0
+			for _, entry := range entries {
+				if cursorCodegraphHookEntryMatches(entry) {
+					owned++
+				}
+				if cursorCodegraphHookEntryMatchesFor(entry, want) {
+					canonical++
+				}
+			}
+			if owned != 1 || canonical != 1 {
+				return false
+			}
 		}
 	}
 	return true
@@ -903,16 +960,132 @@ func cursorOwnedProjectRulesHookEntryFor(v any, want string) bool {
 	return ok && command == want
 }
 
+// cursorProjectRulesHookEntryMatches reports whether a hook entry is a
+// Tokless-owned Cursor project-rules hook, including stale executable paths.
+func cursorProjectRulesHookEntryMatches(entry any) bool {
+	a, ok := entry.(*util.OrderedMap)
+	if !ok || a.Len() != 1 {
+		return false
+	}
+	command, ok := a.Get("command")
+	if !ok {
+		return false
+	}
+	cmdStr, ok := command.(string)
+	if !ok {
+		return false
+	}
+	parts := util.SplitCommand(cmdStr)
+	if len(parts) == 0 {
+		return false
+	}
+	if strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\`, `/`))) == "wsl.exe" {
+		sep := -1
+		for i := 1; i < len(parts); i++ {
+			if parts[i] == "--" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || sep+3 != len(parts)-1 {
+			return false
+		}
+		return cursorIsToklessHookBinary(parts[sep+1]) &&
+			parts[sep+2] == "cursor-hook" && parts[sep+3] == "project-rules"
+	}
+	if len(parts) != 3 {
+		return false
+	}
+	return cursorIsToklessHookBinary(parts[0]) &&
+		parts[1] == "cursor-hook" && parts[2] == "project-rules"
+}
+
 func HasCursorProjectRulesHook() bool {
 	for _, path := range cursorHooksFiles() {
-		if !hasCursorProjectRulesHook(path, cursorProjectRulesHookCommandFor(cursorTargetBridge(path))) {
+		want := cursorProjectRulesHookCommandFor(cursorTargetBridge(path))
+		if !hasCanonicalCursorProjectRulesHook(path, want) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasCursorProjectRulesHook(path, want string) bool {
+// hasCanonicalCursorProjectRulesHook requires exactly one owned project-rules
+// entry per lifecycle event and requires it to match the canonical command.
+func hasCanonicalCursorProjectRulesHook(path, want string) bool {
+	raw, ok := util.ReadFileSafe(path)
+	if !ok {
+		return false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	hooks, ok := cursorMcpMapReadKey(cfg, "hooks")
+	if !ok {
+		return false
+	}
+	for _, event := range []string{"sessionStart", "workspaceOpen"} {
+		v, ok := hooks.Get(event)
+		if !ok {
+			return false
+		}
+		entries, ok := v.([]any)
+		if !ok {
+			return false
+		}
+		owned, canonical := 0, 0
+		for _, entry := range entries {
+			if cursorProjectRulesHookEntryMatches(entry) {
+				owned++
+			}
+			if cursorOwnedProjectRulesHookEntryFor(entry, want) {
+				canonical++
+			}
+		}
+		if owned != 1 || canonical != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// HasCursorProjectRulesHookOwned reports whether any Cursor hooks file holds a
+// Tokless-owned project-rules hook, canonical or stale.
+func HasCursorProjectRulesHookOwned() bool {
+	for _, path := range cursorHooksFiles() {
+		raw, ok := util.ReadFileSafe(path)
+		if !ok {
+			continue
+		}
+		cfg := util.TryParseJsonc(raw)
+		if cfg == nil {
+			continue
+		}
+		hooks, ok := cursorMcpMapReadKey(cfg, "hooks")
+		if !ok {
+			continue
+		}
+		for _, event := range []string{"sessionStart", "workspaceOpen"} {
+			v, ok := hooks.Get(event)
+			if !ok {
+				continue
+			}
+			entries, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for _, entry := range entries {
+				if cursorProjectRulesHookEntryMatches(entry) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasCursorProjectRulesHook(path string, match func(entry any) bool) bool {
 	raw, ok := util.ReadFileSafe(path)
 	if !ok {
 		return false
@@ -936,7 +1109,7 @@ func hasCursorProjectRulesHook(path, want string) bool {
 		}
 		count := 0
 		for _, entry := range entries {
-			if cursorOwnedProjectRulesHookEntryFor(entry, want) {
+			if match(entry) {
 				count++
 			}
 		}
@@ -982,7 +1155,7 @@ func installCursorProjectRulesHook(path string) bool {
 		entries, _ := v.([]any)
 		kept := make([]any, 0, len(entries)+1)
 		for _, entry := range entries {
-			if !cursorOwnedProjectRulesHookEntryFor(entry, command) {
+			if !cursorProjectRulesHookEntryMatches(entry) {
 				kept = append(kept, entry)
 			}
 		}
@@ -1041,7 +1214,8 @@ func (snapshot CursorProjectRulesHookSnapshot) Restore() error {
 			continue
 		}
 		current, ok := util.ReadFileSafe(file.path)
-		if !ok || !hasCursorProjectRulesHook(file.path, cursorProjectRulesHookCommandFor(cursorTargetBridge(file.path))) {
+		want := cursorProjectRulesHookCommandFor(cursorTargetBridge(file.path))
+		if !ok || !hasCursorProjectRulesHook(file.path, func(entry any) bool { return cursorOwnedProjectRulesHookEntryFor(entry, want) }) {
 			continue
 		}
 		if !removeCursorProjectRulesHook(file.path) {
@@ -1082,7 +1256,6 @@ func removeCursorProjectRulesHook(path string) bool {
 	if !ok {
 		return true
 	}
-	command := cursorProjectRulesHookCommandFor(cursorTargetBridge(path))
 	changed := false
 	for _, event := range []string{"sessionStart", "workspaceOpen"} {
 		v, found := hooks.Get(event)
@@ -1095,7 +1268,7 @@ func removeCursorProjectRulesHook(path string) bool {
 		}
 		kept := make([]any, 0, len(entries))
 		for _, entry := range entries {
-			if cursorOwnedProjectRulesHookEntryFor(entry, command) {
+			if cursorProjectRulesHookEntryMatches(entry) {
 				changed = true
 			} else {
 				kept = append(kept, entry)
@@ -1156,25 +1329,17 @@ func cursorRtkHookEntryMatchesFor(v any, want string) bool {
 }
 
 func cursorToklessLauncher(token string) bool {
-	base := strings.Trim(token, `"'`)
-	if i := strings.LastIndexAny(base, `/\\`); i >= 0 {
-		base = base[i+1:]
-	}
-	base = strings.ToLower(base)
-	return base == "tokless" || base == "tokless.exe"
+	return util.IsToklessBinary(strings.Trim(token, `"'`))
 }
 
 func cursorOwnedRtkHookCommand(command string) bool {
 	if command == "rtk hook cursor" {
 		return true
 	}
+	if util.IsToklessCommand(command, "rtk-hook", "cursor") || util.IsToklessCommand(command, "rtk", "hook", "cursor") {
+		return true
+	}
 	parts := util.SplitCommand(command)
-	if len(parts) == 3 && cursorToklessLauncher(parts[0]) && parts[1] == "rtk-hook" && parts[2] == "cursor" {
-		return true
-	}
-	if len(parts) == 4 && cursorToklessLauncher(parts[0]) && parts[1] == "rtk" && parts[2] == "hook" && parts[3] == "cursor" {
-		return true
-	}
 	if len(parts) < 5 || strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\\`, `/`))) != "wsl.exe" {
 		return false
 	}
@@ -1376,7 +1541,9 @@ func cursorPermission(path, key, want string, nested bool, remove bool) bool {
 	kept := make([]any, 0, len(items)+1)
 	changed := false
 	for _, item := range items {
-		if remove && item == want {
+		// Remove exactly one occurrence: Tokless added at most one grant,
+		// so any duplicates are the user's and must survive unwire.
+		if remove && !changed && item == want {
 			changed = true
 			continue
 		}
@@ -1405,7 +1572,7 @@ func cursorPermission(path, key, want string, nested bool, remove bool) bool {
 	if !nested && cfg.Len() == 0 {
 		return os.Remove(path) == nil
 	}
-	return util.WriteFile(path, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(path, raw, cfg) == nil
 }
 
 func parseCursorPermissionConfig(raw string, exists, allowJSONC bool) *util.OrderedMap {
@@ -1426,6 +1593,15 @@ func parseCursorPermissionConfig(raw string, exists, allowJSONC bool) *util.Orde
 }
 
 func ConfigureCursorRtkPermissions() bool {
+	return configureCursorRtkPermissions(HasCursorRtkHook() || HasCursorRtkHookOwned())
+}
+
+// ConfigureCursorRtkPermissionsWithAdoption wires RTK permissions, treating a
+// pre-existing unrecorded grant as Tokless-owned when the hook predated this wire.
+func ConfigureCursorRtkPermissionsWithAdoption(adopt bool) bool {
+	return configureCursorRtkPermissions(adopt)
+}
+func configureCursorRtkPermissions(adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "terminalAllowlist", "rtk", false})
@@ -1433,10 +1609,19 @@ func ConfigureCursorRtkPermissions() bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Shell(rtk)", true})
 	}
-	return updateCursorPermissions(specs, false)
+	return updateCursorPermissions(specs, false, adopt)
 }
 
 func ConfigureCursorMcpPermissions(toolID string) bool {
+	return configureCursorMcpPermissions(toolID, CursorMcpHasAny(toolID))
+}
+
+// ConfigureCursorMcpPermissionsWithAdoption wires MCP permissions, treating a
+// pre-existing unrecorded grant as Tokless-owned when the MCP entry predated this wire.
+func ConfigureCursorMcpPermissionsWithAdoption(toolID string, adopt bool) bool {
+	return configureCursorMcpPermissions(toolID, adopt)
+}
+func configureCursorMcpPermissions(toolID string, adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "mcpAllowlist", toolID + ":*", false})
@@ -1444,10 +1629,19 @@ func ConfigureCursorMcpPermissions(toolID string) bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Mcp(" + toolID + ":*)", true})
 	}
-	return updateCursorPermissions(specs, false)
+	return updateCursorPermissions(specs, false, adopt)
 }
 
 func RemoveCursorMcpPermissions(toolID string) bool {
+	return removeCursorMcpPermissions(toolID, CursorMcpHasAny(toolID))
+}
+
+// RemoveCursorMcpPermissionsWithAdoption unwires MCP permissions, treating an
+// unrecorded grant as Tokless-owned when the MCP entry predated this unwire.
+func RemoveCursorMcpPermissionsWithAdoption(toolID string, adopt bool) bool {
+	return removeCursorMcpPermissions(toolID, adopt)
+}
+func removeCursorMcpPermissions(toolID string, adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "mcpAllowlist", toolID + ":*", false})
@@ -1455,7 +1649,7 @@ func RemoveCursorMcpPermissions(toolID string) bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Mcp(" + toolID + ":*)", true})
 	}
-	return updateCursorPermissions(specs, true)
+	return updateCursorPermissions(specs, true, adopt)
 }
 
 func HasCursorMcpPermissions(toolID string) bool {
@@ -1502,12 +1696,132 @@ func restoreCursorFiles(snapshots []cursorFileSnapshot) bool {
 	return ok
 }
 
-func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
+// cursorPermissionStash records, per permission surface, whether Tokless
+// added the grant (true) or found it already present (false). Permission
+// strings carry no ownership marker of their own, so without this record
+// unwire cannot tell a Tokless grant from a pre-existing user grant and
+// would delete the user's. Unrecorded grants are treated as the user's.
+type cursorPermissionStash struct {
+	Owned map[string]bool `json:"owned"`
+}
+
+func cursorPermissionStashPath() string {
+	return filepath.Join(util.ToklessDataDir(), "cursor.permissions.stash.json")
+}
+
+func (spec cursorPermissionSpec) stashKey() string {
+	return spec.path + "\x00" + spec.key + "\x00" + spec.want
+}
+
+func loadCursorPermissionStash() (cursorPermissionStash, bool) {
+	stash := cursorPermissionStash{Owned: map[string]bool{}}
+	raw, ok := util.ReadFileSafe(cursorPermissionStashPath())
+	if !ok {
+		return stash, !util.Exists(cursorPermissionStashPath())
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&stash); err != nil {
+		return stash, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return stash, false
+	}
+	if stash.Owned == nil {
+		stash.Owned = map[string]bool{}
+	}
+	return stash, true
+}
+
+func saveCursorPermissionStash(stash cursorPermissionStash) bool {
+	if len(stash.Owned) == 0 {
+		err := os.Remove(cursorPermissionStashPath())
+		return err == nil || os.IsNotExist(err)
+	}
+	raw, err := json.Marshal(stash)
+	if err != nil {
+		return false
+	}
+	return util.WriteFileMode(cursorPermissionStashPath(), string(raw)+"\n", 0o600) == nil
+}
+
+// cursorPermissionState reports whether want is present and whether the
+// surface is well-formed enough to edit, mirroring cursorPermission's
+// validation so callers can decide ownership before mutating anything.
+func cursorPermissionState(path, key, want string, nested bool) (present, valid bool) {
+	raw, exists := util.ReadFileSafe(path)
+	if !exists && util.Exists(path) {
+		return false, false
+	}
+	cfg := parseCursorPermissionConfig(raw, exists, !nested)
+	if cfg == nil {
+		return false, !exists || strings.TrimSpace(raw) == ""
+	}
+	root := cfg
+	if nested {
+		v, found := cfg.Get("permissions")
+		if !found {
+			return false, true
+		}
+		var ok bool
+		root, ok = v.(*util.OrderedMap)
+		if !ok {
+			return false, false
+		}
+	}
+	v, found := root.Get(key)
+	if !found {
+		return false, true
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return false, false
+	}
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return false, false
+		}
+		if s == want {
+			present = true
+		}
+	}
+	return present, true
+}
+
+func updateCursorPermissions(specs []cursorPermissionSpec, remove, adopt bool) bool {
+	stash, ok := loadCursorPermissionStash()
+	if !ok {
+		util.L.Err("couldn't load Cursor permission stash " + cursorPermissionStashPath() + "; leaving permissions unchanged")
+		return false
+	}
+	// Dedupe identical surfaces so decisions are made once per grant.
+	unique := make([]cursorPermissionSpec, 0, len(specs))
+	seenSpecs := map[string]bool{}
+	for _, spec := range specs {
+		if seenSpecs[spec.stashKey()] {
+			continue
+		}
+		seenSpecs[spec.stashKey()] = true
+		unique = append(unique, spec)
+	}
+	specs = unique
+	// Once this tool has an ownership record, a newly added surface (for
+	// example a bridge target enabled later) is not legacy: preserve any
+	// unrecorded grant there instead of adopting it.
+	for _, spec := range specs {
+		if _, recorded := stash.Owned[spec.stashKey()]; recorded {
+			adopt = false
+			break
+		}
+	}
+
 	type snapshot struct {
 		path, raw string
 		exists    bool
 	}
-	snapshots := make([]snapshot, 0, len(specs))
+	snapshots := make([]snapshot, 0, len(specs)+1)
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		if seen[spec.path] {
@@ -1517,20 +1831,85 @@ func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
 		raw, exists := util.ReadFileSafe(spec.path)
 		snapshots = append(snapshots, snapshot{spec.path, raw, exists})
 	}
+	stashRaw, stashExists := util.ReadFileSafe(cursorPermissionStashPath())
+	snapshots = append(snapshots, snapshot{cursorPermissionStashPath(), stashRaw, stashExists})
 	rollback := func() {
 		for _, s := range snapshots {
 			if s.exists {
-				_ = util.WriteFile(s.path, s.raw)
+				if s.path == cursorPermissionStashPath() {
+					_ = util.WriteFileMode(s.path, s.raw, 0o600)
+				} else {
+					_ = util.WriteFile(s.path, s.raw)
+				}
 			} else {
 				_ = os.Remove(s.path)
 			}
 		}
 	}
+
+	// Decide every surface before mutating any: a malformed surface must
+	// leave all grants and records untouched.
+	var apply []cursorPermissionSpec
+	stashDirty := false
 	for _, spec := range specs {
-		if !cursorPermission(spec.path, spec.key, spec.want, spec.nested, remove) {
-			rollback()
+		present, valid := cursorPermissionState(spec.path, spec.key, spec.want, spec.nested)
+		if !valid {
 			return false
 		}
+		key := spec.stashKey()
+		if !remove {
+			if present {
+				if _, recorded := stash.Owned[key]; !recorded {
+					// A pre-existing Tokless artifact means this grant likely
+					// came from an install that predates the ownership stash.
+					stash.Owned[key] = adopt
+					stashDirty = true
+				}
+			} else {
+				stash.Owned[key] = true
+				stashDirty = true
+				apply = append(apply, spec)
+			}
+			continue
+		}
+		owned, recorded := stash.Owned[key]
+		if !recorded {
+			if adopt && present {
+				apply = append(apply, spec)
+			}
+			continue // unrecorded grant: only legacy adoption may remove it
+		}
+		delete(stash.Owned, key)
+		stashDirty = true
+		if owned && present {
+			apply = append(apply, spec)
+		}
+	}
+
+	applyConfigs := func() bool {
+		for _, spec := range apply {
+			if !cursorPermission(spec.path, spec.key, spec.want, spec.nested, remove) {
+				return false
+			}
+		}
+		return true
+	}
+	// Order matters on crash: wiring writes configs before the record, so a
+	// crash in between leaves an unrecorded grant; unwire preserves it unless
+	// the Tokless artifact still exists and triggers legacy adoption. Unwiring
+	// clears the record first so a leftover grant is preserved rather than a
+	// stale record deleting a later user grant.
+	if remove && stashDirty && !saveCursorPermissionStash(stash) {
+		rollback()
+		return false
+	}
+	if !applyConfigs() {
+		rollback()
+		return false
+	}
+	if !remove && stashDirty && !saveCursorPermissionStash(stash) {
+		rollback()
+		return false
 	}
 	return true
 }
@@ -1581,6 +1960,15 @@ func cursorPermissionPresent(path, key, want string, nested bool) bool {
 }
 
 func RemoveCursorRtkPermissions() bool {
+	return removeCursorRtkPermissions(HasCursorRtkHook() || HasCursorRtkHookOwned())
+}
+
+// RemoveCursorRtkPermissionsWithAdoption unwires RTK permissions, treating an
+// unrecorded grant as Tokless-owned when the hook predated this unwire.
+func RemoveCursorRtkPermissionsWithAdoption(adopt bool) bool {
+	return removeCursorRtkPermissions(adopt)
+}
+func removeCursorRtkPermissions(adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "terminalAllowlist", "rtk", false})
@@ -1588,7 +1976,7 @@ func RemoveCursorRtkPermissions() bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Shell(rtk)", true})
 	}
-	return updateCursorPermissions(specs, true)
+	return updateCursorPermissions(specs, true, adopt)
 }
 
 func HasCursorRtkPermissions() bool {
@@ -1610,14 +1998,25 @@ func cursorMcpMapReadKey(cfg *util.OrderedMap, key string) (*util.OrderedMap, bo
 
 func HasCursorRtkHook() bool {
 	for _, path := range cursorHooksFiles() {
-		if !hasCursorRtkHook(path, cursorRtkHookCommandFor(cursorTargetBridge(path))) {
+		want := cursorRtkHookCommandFor(cursorTargetBridge(path))
+		if !hasCursorRtkHook(path, func(entry any) bool { return cursorRtkHookEntryMatchesFor(entry, want) }) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasCursorRtkHook(path, want string) bool {
+// HasCursorRtkHookOwned reports whether any Cursor hooks file holds a tokless-owned rtk hook.
+func HasCursorRtkHookOwned() bool {
+	for _, path := range cursorHooksFiles() {
+		if hasCursorRtkHook(path, cursorOwnedRtkHookEntryMatches) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCursorRtkHook(path string, match func(entry any) bool) bool {
 	raw, ok := util.ReadFileSafe(path)
 	if !ok {
 		return false
@@ -1640,7 +2039,7 @@ func hasCursorRtkHook(path, want string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if cursorRtkHookEntryMatchesFor(entry, want) {
+		if match(entry) {
 			return true
 		}
 	}

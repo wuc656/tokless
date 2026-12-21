@@ -92,15 +92,15 @@ func ConfigureKiloMcpSafe(toolID string, command []string) (bool, string, error)
 			return false, p, fmt.Errorf("Kilo global MCP %q ownership state differs from requested command", toolID)
 		}
 	}
-	if exists && hasJSONCComment(raw) {
-		return false, p, fmt.Errorf("Kilo global config %s contains JSONC comments; edit it without relocating comments before wiring Tokless", p)
-	}
 	desired := util.NewOrderedMap()
 	desired.Set("type", "local")
 	desired.Set("command", toAny(command))
 	desired.Set("enabled", true)
 	mcp.Set(toolID, desired)
-	content := util.StringifyJSON(cfg)
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, p, err
+	}
 	if err := kiloStateSet(toolID, command); err != nil {
 		return false, p, err
 	}
@@ -123,9 +123,6 @@ func RemoveKiloMcp(toolID string) bool {
 	raw, ok := util.ReadFileSafe(p)
 	if !ok {
 		return kiloStateDelete(toolID) == nil
-	}
-	if hasJSONCComment(raw) {
-		return false
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
@@ -221,7 +218,7 @@ func allStringsNonempty(values []any) bool {
 }
 
 func kiloExpectedCommand(toolID string, command []string) bool {
-	if len(command) < 2 || !kiloIsToklessCommand(command[0]) || command[1] != "run-mcp" {
+	if len(command) < 2 || !util.IsToklessBinary(command[0]) || command[1] != "run-mcp" {
 		return false
 	}
 	switch toolID {
@@ -276,10 +273,6 @@ func kiloCmdShimServer(command []string, server string) bool {
 	}
 	ext := strings.ToLower(filepath.Ext(strings.ReplaceAll(command[2], "\\", "/")))
 	return ext == ".cmd" || ext == ".bat"
-}
-
-func kiloIsToklessCommand(command string) bool {
-	return kiloCommandBase(command) == "tokless"
 }
 
 // kiloStatePath is the ownership ledger for Kilo global MCP entries.
@@ -340,7 +333,11 @@ func kiloStateDelete(id string) error {
 }
 
 func writeKiloConfig(path, raw string, exists bool, cfg *util.OrderedMap) error {
-	return writeKiloFileGuarded(path, util.StringifyJSON(cfg), raw, exists)
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return err
+	}
+	return writeKiloFileGuarded(path, content, raw, exists)
 }
 
 var kiloBeforeReplaceHook func(string)
@@ -357,28 +354,7 @@ func writeKiloFileGuarded(path, content, expectedRaw string, expectedExists bool
 	if exists != expectedExists || (exists && current != expectedRaw) {
 		return fmt.Errorf("Kilo file %s changed during update; retry", path)
 	}
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tokless-kilo-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return util.ReplaceFile(tmpPath, path)
+	return util.WriteFile(path, content)
 }
 
 func kiloMcpMap(cfg *util.OrderedMap) (*util.OrderedMap, error) {
@@ -631,9 +607,6 @@ func configureKiloProxyLocked() (changed bool, file string) {
 	if !exists && util.Exists(p.Config) {
 		return false, file
 	}
-	if util.HasJSONCComments(raw) {
-		return false, file
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if exists {
@@ -668,7 +641,7 @@ func configureKiloProxyLocked() (changed bool, file string) {
 				}
 				return false, file
 			}
-			if err := util.WriteFile(p.Config, util.StringifyJSON(cfg)); err != nil {
+			if err := util.WriteJSONC(p.Config, raw, cfg); err != nil {
 				restoreProxyRouteStashLogged("kilo", stashRaw, stashExists)
 				for _, route := range registeredRoutes {
 					rollbackBYOKRouteLogged("kilo", route.id, route.previous)
@@ -691,7 +664,7 @@ func configureKiloProxyLocked() (changed bool, file string) {
 		return false, file
 	}
 	providers.Set(kiloProxyProvider, desired)
-	if err := util.WriteFile(p.Config, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(p.Config, raw, cfg); err != nil {
 		return false, file
 	}
 	return true, file
@@ -718,7 +691,7 @@ func removeKiloProxyLocked() bool {
 	configRaw, configExists := util.ReadFileSafe(p.Config)
 	stashRaw, stashExists := util.ReadFileSafe(proxyRouteStashPath("kilo"))
 	legacyRemoved := removeKiloNativeLocked()
-	pluginWired := kiloTransportPluginWired()
+	pluginWired := kiloTransportPluginPresent()
 	pluginRemoved := removeKiloTransportPlugin()
 	if pluginWired && !pluginRemoved {
 		if configExists {
@@ -759,7 +732,7 @@ func removeKiloNativeLocked() bool {
 	stash := loadProxyRouteStashLocked("kilo")
 	if len(stash) > 0 {
 		raw, ok := util.ReadFileSafe(p.Config)
-		if !ok || util.HasJSONCComments(raw) {
+		if !ok {
 			return false
 		}
 		cfg := util.TryParseJsonc(raw)
@@ -813,7 +786,7 @@ func removeKiloNativeLocked() bool {
 			}
 			changed = true
 		}
-		if !changed || util.WriteFile(p.Config, util.StringifyJSON(cfg)) != nil {
+		if !changed || util.WriteJSONC(p.Config, raw, cfg) != nil {
 			return false
 		}
 		var deletedRoutes []BYOKRoute
@@ -843,9 +816,6 @@ func removeKiloNativeLocked() bool {
 	if !ok {
 		return false
 	}
-	if util.HasJSONCComments(raw) {
-		return false
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		return false
@@ -862,7 +832,7 @@ func removeKiloNativeLocked() bool {
 	if providers.Len() == 0 {
 		cfg.Delete("provider")
 	}
-	return util.WriteFile(p.Config, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(p.Config, raw, cfg) == nil
 }
 
 // KiloProxyWired reports whether the headroom transport plugin entry is

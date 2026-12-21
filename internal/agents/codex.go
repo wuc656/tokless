@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,12 +17,18 @@ import (
 
 // ConfigureCodexMcp upserts a [mcp_servers.<tool>] block in config.toml.
 func ConfigureCodexMcp(toolID string) (changed bool, file string) {
+	changed, file, _ = ConfigureCodexMcpSafe(toolID)
+	return changed, file
+}
+
+func ConfigureCodexMcpSafe(toolID string) (changed bool, file string, err error) {
 	p := util.CodexPathsResolved()
-	contents, err := os.ReadFile(p.Config)
-	if err != nil && !os.IsNotExist(err) {
-		return false, p.Config
+	_ = util.EnsureDir(p.Dir)
+	raw, _ := util.ReadFileSafe(p.Config)
+	if codexMcpPresent(toolID) && !codexMcpRawOwned(raw, toolID) {
+		return false, p.Config, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 	}
-	raw := string(contents)
+	raw = sweepStaleHookStateEntries(raw)
 	var spawn util.McpSpawn
 	if toolID == "codegraph" {
 		spawn = util.WrapAutoIndex("codex", util.PickMcpSpawn("codegraph", "serve", "--mcp"))
@@ -40,9 +47,12 @@ func ConfigureCodexMcp(toolID string) (changed bool, file string) {
 	next := util.UpsertBlock(sweepStaleHookStateEntries(raw), block, false)
 	next = applyCodexApprovalPolicy(next)
 	if next == raw {
-		return false, p.Config
+		return false, p.Config, nil
 	}
-	return util.WriteFile(p.Config, next) == nil, p.Config
+	if err := util.WriteFile(p.Config, next); err != nil {
+		return false, p.Config, err
+	}
+	return true, p.Config, nil
 }
 
 func codexHookStateHeader(key string) string {
@@ -1222,15 +1232,15 @@ func codexPermHookTrustHash(command string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func codexGroupHasRtk(group *util.OrderedMap) bool {
-	return codexGroupHasManaged(group, "rtk-hook", "codex")
+func codexGroupHasRtk(group *util.OrderedMap, canonical bool) bool {
+	return codexGroupHasManaged(group, canonical, "rtk-hook", "codex")
 }
 
 func codexGroupHasPerm(group *util.OrderedMap) bool {
-	return codexGroupHasManaged(group, "codex-perm", "codex")
+	return codexGroupHasManaged(group, false, "codex-perm", "codex")
 }
 
-func codexGroupHasManaged(group *util.OrderedMap, args ...string) bool {
+func codexGroupHasManaged(group *util.OrderedMap, canonical bool, args ...string) bool {
 	hooksObj, _ := group.Get("hooks")
 	arr, ok := hooksObj.([]interface{})
 	if !ok {
@@ -1243,7 +1253,7 @@ func codexGroupHasManaged(group *util.OrderedMap, args ...string) bool {
 		}
 		cmd, _ := hm.Get("command")
 		s, _ := cmd.(string)
-		if toklessManagedCommand(s, args...) {
+		if toklessHookMatches(s, canonical, args...) {
 			return true
 		}
 	}
@@ -1443,13 +1453,17 @@ func InstallCodexRtkHook() bool {
 		cnext = util.SetTomlTopKey(cnext, "approval_policy", "on-request")
 		cnext = codexAddMarker(cnext, codexApprovalPolicyMarker)
 	}
-	features := util.NewTomlBlock("features")
-	features.Set("hooks", true)
-	cnext = util.UpsertBlock(cnext, features, true)
+	if v, ok := util.TomlBlockRawField(cnext, "features", "hooks"); !ok || v != "true" {
+		features := util.NewTomlBlock("features")
+		features.Set("hooks", true)
+		cnext = util.UpsertBlock(cnext, features, true)
+	}
 	if !strings.Contains(cnext, codexFeaturesHookMarker) {
 		if i := strings.Index(cnext, "[features]"); i >= 0 {
-			lineEnd := strings.IndexByte(cnext[i:], '\n')
-			if lineEnd >= 0 {
+			if j := strings.Index(cnext[i:], "hooks = true\n"); j >= 0 {
+				ins := i + j + len("hooks = true\n")
+				cnext = cnext[:ins] + codexFeaturesHookMarker + cnext[ins:]
+			} else if lineEnd := strings.IndexByte(cnext[i:], '\n'); lineEnd >= 0 {
 				lineEnd += i + 1
 				cnext = cnext[:lineEnd] + codexFeaturesHookMarker + cnext[lineEnd:]
 			}
@@ -1554,7 +1568,12 @@ func RemoveCodexRtkHook() {
 }
 
 // HasCodexRtkHook reports whether the rtk hook is present in hooks.json.
-func HasCodexRtkHook() bool {
+func HasCodexRtkHook() bool { return codexRtkHookHas(false) }
+
+// HasCodexRtkHookCanonical reports whether the rtk hook runs the command install writes now.
+func HasCodexRtkHookCanonical() bool { return codexRtkHookHas(true) }
+
+func codexRtkHookHas(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(codexHooksFile())
 	if !ok {
 		return false
@@ -1576,7 +1595,7 @@ func HasCodexRtkHook() bool {
 		return false
 	}
 	for _, g := range preArr {
-		if gm, ok := g.(*util.OrderedMap); ok && codexGroupHasRtk(gm) {
+		if gm, ok := g.(*util.OrderedMap); ok && codexGroupHasRtk(gm, canonical) {
 			return true
 		}
 	}

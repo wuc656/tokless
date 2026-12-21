@@ -100,8 +100,8 @@ func ConfigureInstructionConflicts(autoAppend bool) {
 	instructionConflict.skipped = map[string]bool{}
 }
 
-func stripLegacy(raw string) string {
-	raw = strings.TrimPrefix(raw, "\uFEFF")
+func stripLegacyFences(raw string) string {
+	raw = strings.TrimLeft(raw, "\uFEFF")
 	for _, f := range legacyFences {
 		if f[1] == "" {
 			for {
@@ -141,10 +141,19 @@ func stripLegacy(raw string) string {
 			raw = raw[:i] + raw[j:]
 		}
 	}
+	return raw
+}
+
+func stripLegacy(raw string) string {
+	raw = stripLegacyFences(raw)
 	for _, h := range legacyBlockHeadings {
 		raw = stripLegacyHeading(raw, h)
 	}
 	return raw
+}
+
+func stripLegacyForBlock(raw string) string {
+	return stripLegacyFences(raw)
 }
 
 // stripLegacyHeading removes a `## Heading` block and surrounding blank lines.
@@ -203,26 +212,103 @@ func stripLegacyHeading(raw, heading string) string {
 // fileParts splits raw into head, managed sections, and tail.
 func fileParts(raw string) (head []string, blocks []managedSection, tail []string) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r", ""), "\n")
-	ownerIdx := make([]int, 0)
-	for i, line := range lines {
-		if ownerOf(line) != "" {
-			ownerIdx = append(ownerIdx, i)
+	inFence := false
+	lastEnd := 0
+	first := true
+	for i := 0; i < len(lines); {
+		if isFenceLine(lines[i]) {
+			inFence = !inFence
+			i++
+			continue
 		}
+		if !inFence {
+			if owner := ownerOf(lines[i]); owner != "" {
+				if n, ok := matchManagedAt(lines, i, owner); ok {
+					if first {
+						head = append([]string(nil), lines[:i]...)
+						first = false
+					} else if gap := lines[lastEnd:i]; strings.TrimSpace(strings.Join(gap, "\n")) != "" {
+						tail = appendTailSegment(tail, gap)
+					}
+					blocks = append(blocks, managedSection{owner: owner, lines: lines[i : i+n]})
+					i += n
+					lastEnd = i
+					continue
+				}
+			}
+		}
+		i++
 	}
-	if len(ownerIdx) == 0 {
+	if first {
 		return lines, nil, nil
 	}
-	head = append([]string(nil), lines[:ownerIdx[0]]...)
-	// Last block runs to EOF; earlier blocks run to the next owner heading.
-	for i, start := range ownerIdx {
-		end := len(lines)
-		if i+1 < len(ownerIdx) {
-			end = ownerIdx[i+1]
-		}
-		bs := blocksFromLines(lines[start:end])
-		blocks = append(blocks, bs...)
+	if rest := lines[lastEnd:]; strings.TrimSpace(strings.Join(rest, "\n")) != "" {
+		tail = appendTailSegment(tail, rest)
 	}
-	return
+	return head, blocks, tail
+}
+
+func matchManagedAt(lines []string, start int, owner string) (int, bool) {
+	joined := strings.Join(lines[start:], "\n")
+	texts := append([]string(nil), util.ManagedSectionTexts(owner)...)
+	sort.Slice(texts, func(i, j int) bool { return len(texts[i]) > len(texts[j]) })
+	for _, known := range texts {
+		if known == "" {
+			continue
+		}
+		if joined == known || strings.HasPrefix(joined, known+"\n") {
+			return strings.Count(known, "\n") + 1, true
+		}
+		// Match legacy heading with exact managed body (e.g. "## Style\n<caveman body>").
+		if _, body, ok := strings.Cut(known, "\n"); ok {
+			cand := lines[start] + "\n" + body
+			if joined == cand || strings.HasPrefix(joined, cand+"\n") {
+				return strings.Count(cand, "\n") + 1, true
+			}
+		}
+	}
+	// Keep loose matching only for tool-specific headings (e.g. remove_test.go & legacy arrow fixtures).
+	if owner != "codegraph" && owner != "context-mode" {
+		return 0, false
+	}
+	inFence := false
+	for i := start + 1; i < len(lines); i++ {
+		if isFenceLine(lines[i]) {
+			inFence = !inFence
+			continue
+		}
+		if !inFence && (strings.HasPrefix(lines[i], "## ") || strings.HasPrefix(lines[i], "# ")) {
+			return i - start, true
+		}
+	}
+	return len(lines) - start, true
+}
+
+func appendTailSegment(tail, seg []string) []string {
+	if len(tail) == 0 {
+		return append([]string(nil), seg...)
+	}
+	trimmedTail := strings.TrimRight(strings.Join(tail, "\n"), "\n")
+	trimmedSeg := strings.TrimLeft(strings.Join(seg, "\n"), "\n")
+	if trimmedTail == "" {
+		return append([]string(nil), seg...)
+	}
+	if trimmedSeg == "" {
+		return tail
+	}
+	return strings.Split(trimmedTail+"\n\n"+trimmedSeg, "\n")
+}
+
+func restoreEOL(s string, crlf bool) string {
+	if !crlf {
+		return s
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+func isFenceLine(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")
 }
 
 type managedSection struct {
@@ -320,9 +406,13 @@ func writeOwnerInPath(path, cur, owner string) bool {
 		}
 		return util.WriteFile(path, content)
 	}
-	cleaned := stripLegacy(cur)
+	crlf := strings.Contains(cur, "\r\n")
+	curNorm := strings.ReplaceAll(cur, "\r\n", "\n")
+	cleaned := stripLegacyForBlock(curNorm)
 	head, blocks, tail := fileParts(cleaned)
-	head = stripIndexPreamble(head)
+	if len(blocks) > 0 {
+		head = stripIndexPreamble(head)
+	}
 	owners := ownersFromBlocks(blocks)
 	if len(owners) == 0 && strings.TrimSpace(strings.Join(head, "\n")) != "" {
 		switch instructionConflictChoice(path) {
@@ -337,8 +427,8 @@ func writeOwnerInPath(path, cur, owner string) bool {
 	if containsOwner(owners, owner) {
 		sortOwnersByRegistry(owners)
 		want := strings.TrimRight(util.ToklessAgentBody(owners), "\n")
-		rendered := joinFile(head, want, tail)
-		if rendered == strings.ReplaceAll(cur, "\r\n", "\n") {
+		rendered := restoreEOL(joinFile(head, want, tail), crlf)
+		if rendered == cur {
 			return false
 		}
 		return write(rendered) == nil
@@ -346,7 +436,7 @@ func writeOwnerInPath(path, cur, owner string) bool {
 	owners = append(owners, owner)
 	sortOwnersByRegistry(owners)
 	body := strings.TrimRight(util.ToklessAgentBody(owners), "\n")
-	return write(joinFile(head, body, tail)) == nil
+	return write(restoreEOL(joinFile(head, body, tail), crlf)) == nil
 }
 
 func instructionConflictChoice(path string) string {
@@ -385,45 +475,15 @@ func removeOwnerInPath(path, cur, owner string) error {
 		}
 		return util.WriteFile(path, content)
 	}
-	if owner == "principles" && !strings.Contains(cur, "<!-- tokless:") {
-		ours := util.ToklessAgentBody([]string{owner}) + "\n"
-		if idx := strings.Index(cur, ours); idx >= 0 {
-			rest := strings.TrimRight(cur[:idx], "\n")
-			after := strings.TrimLeft(cur[idx+len(ours):], "\n")
-			firstLine, _, _ := strings.Cut(after, "\n")
-			if ownerOf(firstLine) == "" {
-				if rest != "" && after != "" {
-					rest += "\n\n" + after
-				} else if after != "" {
-					rest = after
-				} else if rest != "" {
-					rest += "\n"
-				}
-				if strings.TrimSpace(rest) == "" {
-					if agentPathIsCopilotProject(path) {
-						return agents.ClearCopilotProjectFile(path)
-					}
-					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-						return err
-					}
-					return nil
-				}
-				return write(rest)
-			}
-		}
-	}
-	cleaned := stripLegacy(cur)
+	crlf := strings.Contains(cur, "\r\n")
+	curNorm := strings.ReplaceAll(cur, "\r\n", "\n")
+	cleaned := stripLegacyForBlock(curNorm)
 	head, blocks, tail := fileParts(cleaned)
-	head = stripIndexPreamble(head)
+	if len(blocks) > 0 {
+		head = stripIndexPreamble(head)
+	}
 	owners := ownersFromBlocks(blocks)
-	if owner == "principles" && len(owners) == 0 {
-		// Only the exact tokless text is ours; the heading is common in user files.
-		rest, ours := strings.CutPrefix(joinManagedBlocks(blocks), util.ToklessAgentBody([]string{owner})+"\n")
-		if !ours {
-			return nil
-		}
-		tail = strings.Split(rest, "\n")
-	} else if !containsOwner(owners, owner) {
+	if !containsOwner(owners, owner) {
 		return nil
 	}
 	kept := make([]string, 0, len(owners))
@@ -445,10 +505,10 @@ func removeOwnerInPath(path, cur, owner string) error {
 			}
 			return nil
 		}
-		return write(strings.TrimRight(s, "\n") + "\n")
+		return write(restoreEOL(strings.TrimRight(s, "\n")+"\n", crlf))
 	}
 	body := strings.TrimRight(util.ToklessAgentBody(kept), "\n")
-	return write(joinFile(head, body, tail))
+	return write(restoreEOL(joinFile(head, body, tail), crlf))
 }
 
 func agentPathIsCopilotProject(path string) bool {
@@ -460,41 +520,65 @@ func agentPathIsCopilotProject(path string) bool {
 	return filepath.HasPrefix(clean, root+string(os.PathSeparator))
 }
 
-// stripIndexPreamble drops overview when last owner is removed.
+// stripIndexPreamble drops exact managed overview preambles (fixed-point).
 func stripIndexPreamble(head []string) []string {
-	for i, line := range head {
-		trimmed := strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
-		if (trimmed == "# Agent Instructions" || trimmed == "# Agent Operating System" || trimmed == "## Index" || trimmed == "## Index →") && (isToklessIndexPreamble(head[i:]) || isOnlyToklessHeader(head[i:])) {
-			return head[:i]
+	preambles := append([]string(nil), util.ManagedIndexPreambles()...)
+	sort.Slice(preambles, func(i, j int) bool { return len(preambles[i]) > len(preambles[j]) })
+	normLine := func(idx int, s string) string {
+		s = strings.TrimRight(s, "\r")
+		if idx == 0 {
+			s = strings.TrimLeft(s, "\uFEFF")
+		}
+		return s
+	}
+	for {
+		changed := false
+		for _, p := range preambles {
+			p = strings.TrimRight(strings.ReplaceAll(p, "\r\n", "\n"), "\n")
+			if p == "" {
+				continue
+			}
+			want := strings.Split(p, "\n")
+			if len(want) > len(head) {
+				continue
+			}
+			for i := 0; i <= len(head)-len(want); i++ {
+				matched := true
+				for j := range want {
+					if normLine(i+j, head[i+j]) != want[j] {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				if len(want) == 1 && strings.TrimSpace(strings.Join(head[i+1:], "\n")) != "" {
+					continue
+				}
+				before := strings.TrimRight(strings.Join(head[:i], "\n"), "\n")
+				after := strings.TrimLeft(strings.Join(head[i+len(want):], "\n"), "\n")
+				switch {
+				case before == "" && after == "":
+					return nil
+				case before == "":
+					head = strings.Split(after, "\n")
+				case after == "":
+					head = strings.Split(before, "\n")
+				default:
+					head = strings.Split(before+"\n\n"+after, "\n")
+				}
+				changed = true
+				break
+			}
+			if changed {
+				break
+			}
+		}
+		if !changed {
+			return head
 		}
 	}
-	return head
-}
-
-func isOnlyToklessHeader(lines []string) bool {
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if t == "" || t == "# Agent Instructions" || t == "# Agent Operating System" || t == "## Index" || t == "## Index →" || t == "Apply on every coding task:" || t == "Token-saving defaults (preserve normal reasoning and behavior):" || t == "**Tools (call):**" || t == "**Skills (apply):**" || t == "**Discipline (apply):**" {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func isToklessIndexPreamble(lines []string) bool {
-	body := strings.Join(lines, "\n")
-	return strings.Contains(body, "Principles —") ||
-		strings.Contains(body, "Surgical Coding (principles)") ||
-		strings.Contains(body, "Response Style") ||
-		strings.Contains(body, "Terse Output (caveman)") ||
-		strings.Contains(body, "Minimal Diff (ponytail)") ||
-		strings.Contains(body, "Code Index") ||
-		strings.Contains(body, "Context Tools") ||
-		strings.Contains(body, "Project Memory") ||
-		strings.Contains(body, "- **Principles**") ||
-		strings.Contains(body, "- **Response Style") ||
-		strings.Contains(body, "- **Code Index")
 }
 
 // StripLegacyExported exposes stripLegacy for cleanup commands.
@@ -524,7 +608,8 @@ func removeOwnerAtPath(path, owner string) {
 }
 
 func hasOwnerInRaw(raw, owner string) bool {
-	cleaned := stripLegacy(raw)
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	cleaned := stripLegacyForBlock(norm)
 	_, blocks, _ := fileParts(cleaned)
 	for _, b := range blocks {
 		if b.owner == owner {
@@ -602,9 +687,10 @@ func HasManagedOrLegacyInstructions(agent string) bool {
 	if !ok {
 		return false
 	}
-	cleaned := stripLegacy(raw)
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	cleaned := stripLegacyForBlock(norm)
 	_, blocks, _ := fileParts(cleaned)
-	return cleaned != raw || len(blocks) > 0
+	return cleaned != norm || len(blocks) > 0
 }
 
 // HasLegacyOwnerMarker reports whether agent's instruction file contains any current or legacy heading for owner.
@@ -627,7 +713,7 @@ func RefreshExistingInstructionOwners(agent string, filterIDs ...string) bool {
 	if !ok {
 		return false
 	}
-	_, blocks, _ := fileParts(stripLegacy(raw))
+	_, blocks, _ := fileParts(stripLegacyForBlock(strings.ReplaceAll(raw, "\r\n", "\n")))
 	owners := ownersFromBlocks(blocks)
 	if len(owners) == 0 {
 		return false

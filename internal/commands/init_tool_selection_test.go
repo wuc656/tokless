@@ -19,7 +19,8 @@ func withSelHome(t *testing.T) string {
 	util.SetHomeOverride(dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
-	t.Cleanup(func() { util.SetHomeOverride("") })
+	agents.SetIdeProjectRoot(dir)
+	t.Cleanup(func() { util.SetHomeOverride(""); agents.SetIdeProjectRoot("") })
 	return dir
 }
 
@@ -360,6 +361,60 @@ func TestRunExcludedToolsUnwireToleratesNotConfiguredNoOp(t *testing.T) {
 	failed := runExcludedToolsUnwire("agent", []*core.ToolManifest{tool}, nil, InitOptions{})
 	if len(failed) != 0 {
 		t.Fatalf("no-op unwire with no presence signal must not fail: %v", failed)
+	}
+}
+
+// Excluding headroom must unwire half-wired Copilot too, not only fully
+// verified wiring.
+func TestRunExcludedToolsUnwireCopilotHalfWired(t *testing.T) {
+	seedInitEnv(t)
+	home := withSelHome(t)
+	bin := t.TempDir()
+	toklessName := "tokless"
+	if util.IsWin {
+		toklessName = "tokless.exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, toklessName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realBin := t.TempDir()
+	copilotName := "copilot"
+	if util.IsWin {
+		copilotName = "copilot.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(realBin, copilotName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if util.IsWin {
+		if err := os.WriteFile(filepath.Join(realBin, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", realBin+string(os.PathListSeparator)+bin)
+	ext := filepath.Join(home, "extensions")
+	if err := os.MkdirAll(filepath.Join(ext, "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VSCODE_EXTENSIONS", ext)
+	if !agents.CopilotVSCodeProxyApplicable() {
+		t.Fatal("VS Code surface should be applicable")
+	}
+	if changed, _ := agents.ConfigureCopilotCLIProxy(); !changed {
+		t.Fatal("CLI proxy not wired")
+	}
+	if agents.CopilotProxyWired() || !agents.CopilotProxyPresent() {
+		t.Fatal("expected half-wired Copilot")
+	}
+	headroomTool := core.GetTool("headroom")
+	if headroomTool == nil {
+		t.Fatal("headroom tool not registered")
+	}
+	failed := runExcludedToolsUnwire("copilot", []*core.ToolManifest{headroomTool}, nil, InitOptions{})
+	if len(failed) != 0 {
+		t.Fatalf("excluded headroom unwire failed: %v", failed)
+	}
+	if agents.CopilotProxyPresent() {
+		t.Fatal("half-wired Copilot proxy remains after excluded-tool unwire")
 	}
 }
 

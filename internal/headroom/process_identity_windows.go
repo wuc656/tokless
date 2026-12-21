@@ -3,6 +3,7 @@
 package headroom
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
 type processIdentityInfo struct {
@@ -102,9 +105,12 @@ func identifyProcess(pid int) (processIdentityInfo, error) {
 		if _, lookErr := exec.LookPath(shell); lookErr != nil {
 			continue
 		}
-		cmd := exec.Command(shell, "-NoProfile", "-Command", script)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000, HideWindow: true}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-Command", script)
+		util.HideWindow(cmd) // PowerShell CIM probe
+		cmd.WaitDelay = time.Second
 		out, err = cmd.Output()
+		cancel()
 		if err == nil {
 			break
 		}

@@ -161,8 +161,19 @@ func RemoveCopilotRtkHook() {
 	_ = RemoveCopilotRtkHookSafe()
 }
 
+// RemoveCopilotRtkHookSafe removes the CLI hook and, only when an owned
+// tokless hook was actually removed, the rtk command approval. The approval
+// shape matches Copilot's own saved approvals, so an approval left without
+// a tokless hook is treated as the user's and preserved.
 func RemoveCopilotRtkHookSafe() error {
-	return removeOwnedCopilotHook(copilotHooksFile("tokless-rtk.json"), "rtk-hook copilot")
+	owned := HasCopilotRtkHook()
+	if err := removeOwnedCopilotHook(copilotHooksFile("tokless-rtk.json"), "rtk-hook copilot"); err != nil {
+		return err
+	}
+	if !owned {
+		return nil
+	}
+	return RemoveCopilotRtkCommandApprovalSafe()
 }
 
 // InstallCopilotIdeRtkHook writes .github/hooks/tokless-rtk.json for VS Code IDE.
@@ -206,7 +217,7 @@ func RemoveCopilotIdeRtkHookSafe() error {
 }
 
 func HasCopilotIdeRtkHook() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("tokless-rtk.json"))
@@ -226,7 +237,7 @@ func EnsureCopilotRtkCommandApproval() {
 
 func EnsureCopilotRtkCommandApprovalSafe() error {
 	path := copilotPermissionsFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -273,7 +284,105 @@ func EnsureCopilotRtkCommandApprovalSafe() error {
 	if !changed {
 		return nil
 	}
-	return writeCopilotFile(path, util.StringifyJSON(cfg))
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return err
+	}
+	return writeCopilotFile(path, content)
+}
+
+// RemoveCopilotRtkCommandApproval drops the approval
+// EnsureCopilotRtkCommandApproval added, from every location.
+func RemoveCopilotRtkCommandApproval() {
+	_ = RemoveCopilotRtkCommandApprovalSafe()
+}
+
+// RemoveCopilotRtkCommandApprovalSafe removes only the exact managed entry
+// {kind:"commands", commandIdentifiers:["rtk"]}. An approval the user
+// expanded (extra identifiers or keys) is theirs and is preserved, as are
+// all other approvals and locations. Parse or shape errors are warned about
+// and skipped: approval cleanup is secondary to removing the rtk hook and
+// must not block unwire or uninstall.
+func RemoveCopilotRtkCommandApprovalSafe() error {
+	path := copilotPermissionsFile()
+	contents, err := util.ReadFileRetry(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	raw := string(contents)
+	cfg := util.TryParseJsonc(raw)
+	if strings.TrimSpace(raw) != "" && cfg == nil {
+		util.L.Warn("Copilot permissions config is invalid; skipping rtk approval cleanup: " + path)
+		return nil
+	}
+	if cfg == nil {
+		return nil
+	}
+	locs, ok := mapChild(cfg, "locations")
+	if !ok {
+		if _, exists := cfg.Get("locations"); exists {
+			util.L.Warn("Copilot permissions config has non-object locations; skipping rtk approval cleanup: " + path)
+		}
+		return nil
+	}
+	changed := false
+	for _, key := range locs.Keys() {
+		locRaw, _ := locs.Get(key)
+		loc, ok := locRaw.(*util.OrderedMap)
+		if !ok {
+			continue
+		}
+		v, exists := loc.Get("tool_approvals")
+		if !exists {
+			continue
+		}
+		approvals, valid := v.([]any)
+		if !valid {
+			util.L.Warn("Copilot permissions config has non-array tool_approvals for " + key + "; skipping rtk approval cleanup")
+			continue
+		}
+		kept := make([]any, 0, len(approvals))
+		for _, approval := range approvals {
+			if copilotApprovalIsManagedRtk(approval) {
+				changed = true
+				continue
+			}
+			kept = append(kept, approval)
+		}
+		if len(kept) == len(approvals) {
+			continue
+		}
+		if len(kept) == 0 {
+			loc.Delete("tool_approvals")
+		} else {
+			loc.Set("tool_approvals", kept)
+		}
+	}
+	if !changed {
+		return nil
+	}
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return err
+	}
+	return writeCopilotFile(path, content)
+}
+
+func copilotApprovalIsManagedRtk(approval any) bool {
+	m, ok := approval.(*util.OrderedMap)
+	if !ok || m.Len() != 2 {
+		return false
+	}
+	kind, _ := m.Get("kind")
+	if kind != "commands" {
+		return false
+	}
+	idsRaw, _ := m.Get("commandIdentifiers")
+	ids, ok := idsRaw.([]any)
+	return ok && len(ids) == 1 && ids[0] == "rtk"
 }
 
 func copilotApprovalsHasRtk(approvals []any) bool {
@@ -571,7 +680,7 @@ func RemoveCopilotIdeCodegraphIndexHookSafe() error {
 }
 
 func HasCopilotIdeCodegraphIndexHook() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("tokless-codegraph-index.json"))
@@ -591,6 +700,41 @@ func HasCopilotRtkHook() bool {
 	return ok && cfg != nil && copilotHookOwned(cfg, "rtk-hook copilot")
 }
 
+// HasCopilotRtkHookCanonical reports whether the CLI rtk hook runs the command install writes now.
+func HasCopilotRtkHookCanonical() bool {
+	return copilotRtkHookCanonical(copilotHooksFile("tokless-rtk.json"))
+}
+
+// HasCopilotIdeRtkHookCanonical reports whether the VS Code rtk hook runs the command install writes now.
+func HasCopilotIdeRtkHookCanonical() bool {
+	if !IdeInProject() {
+		return true
+	}
+	return copilotRtkHookCanonical(copilotIdeHooksFile("tokless-rtk.json"))
+}
+
+func copilotRtkHookCanonical(path string) bool {
+	raw, ok := util.ReadFileSafe(path)
+	cfg := util.TryParseJsonc(raw)
+	want := copilotRtkHookCommand()
+	if !ok || cfg == nil || want == "" || !copilotHookOwned(cfg, "rtk-hook copilot") {
+		return false
+	}
+	hooksRaw, _ := cfg.Get("hooks")
+	hooks, _ := hooksRaw.(*util.OrderedMap)
+	for _, event := range hooks.Keys() {
+		entries, _ := hooks.Get(event)
+		list, _ := entries.([]any)
+		for _, item := range list {
+			entry, _ := item.(*util.OrderedMap)
+			if command, _ := entry.Get("command"); command != want {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ConfigureCopilotMcp upserts a tool entry in ~/.copilot/mcp-config.json.
 func ConfigureCopilotMcp(toolID string) (changed bool, file string) {
 	changed, file, _ = ConfigureCopilotMcpSafe(toolID)
@@ -602,7 +746,7 @@ func ConfigureCopilotMcpSafe(toolID string) (changed bool, file string, err erro
 	if err := util.EnsureDir(p.Dir); err != nil {
 		return false, p.McpConfig, err
 	}
-	raw, readErr := os.ReadFile(p.McpConfig)
+	raw, readErr := util.ReadFileRetry(p.McpConfig)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return false, p.McpConfig, readErr
 	}
@@ -630,7 +774,11 @@ func ConfigureCopilotMcpSafe(toolID string) (changed bool, file string, err erro
 		return false, p.McpConfig, fmt.Errorf("refusing to overwrite foreign Copilot MCP entry %s", toolID)
 	}
 	servers.Set(toolID, desired)
-	if err := writeCopilotFile(p.McpConfig, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(string(raw), cfg)
+	if err != nil {
+		return false, p.McpConfig, err
+	}
+	if err := writeCopilotFile(p.McpConfig, content); err != nil {
 		return false, p.McpConfig, err
 	}
 	return true, p.McpConfig, nil
@@ -644,7 +792,7 @@ func RemoveCopilotMcp(toolID string) bool {
 
 func RemoveCopilotMcpSafe(toolID string) (bool, error) {
 	p := util.CopilotPathsResolved()
-	contents, err := os.ReadFile(p.McpConfig)
+	contents, err := util.ReadFileRetry(p.McpConfig)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -671,7 +819,11 @@ func RemoveCopilotMcpSafe(toolID string) (bool, error) {
 		return false, fmt.Errorf("refusing to remove foreign Copilot MCP entry %s", toolID)
 	}
 	servers.Delete(toolID)
-	if err := writeCopilotFile(p.McpConfig, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, err
+	}
+	if err := writeCopilotFile(p.McpConfig, content); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -718,7 +870,7 @@ func configureCopilotIdeMcpLocked(toolID string) (changed bool, file string, err
 	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
 		return false, path, err
 	}
-	raw, readErr := os.ReadFile(path)
+	raw, readErr := util.ReadFileRetry(path)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return false, path, readErr
 	}
@@ -746,7 +898,11 @@ func configureCopilotIdeMcpLocked(toolID string) (changed bool, file string, err
 		return false, path, fmt.Errorf("refusing to overwrite foreign Copilot VS Code MCP entry %s", toolID)
 	}
 	servers.Set(toolID, desired)
-	if err := writeCopilotFile(path, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(string(raw), cfg)
+	if err != nil {
+		return false, path, err
+	}
+	if err := writeCopilotFile(path, content); err != nil {
 		return false, path, err
 	}
 	return true, path, nil
@@ -804,7 +960,8 @@ func copilotMcpDesired(toolID string, ide bool) *util.OrderedMap {
 	return desired
 }
 
-// copilotManagedMcpEntry also accepts the context-mode entry written before host flags existed.
+// copilotManagedMcpEntry also accepts older tokless run-mcp entries, such as
+// npx fallback spawns or context-mode entries written before host flags existed.
 func copilotManagedMcpEntry(v any, toolID string, ide bool) bool {
 	desired := copilotMcpDesired(toolID, ide)
 	if copilotMcpEqual(v, desired) {
@@ -824,7 +981,7 @@ func copilotManagedMcpEntry(v any, toolID string, ide bool) bool {
 			return true
 		}
 	}
-	return util.IsToklessOrToolMcpEntry(toolID, v)
+	return mcpRunEntry(v) || util.IsToklessOrToolMcpEntry(toolID, v)
 }
 
 func copilotMcpEqual(existing any, desired *util.OrderedMap) bool {
@@ -874,7 +1031,7 @@ func RemoveCopilotIdeMcpSafe(toolID string) (bool, error) {
 
 func removeCopilotIdeMcpLocked(toolID string) (bool, error) {
 	path := copilotIdeMcpFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -905,7 +1062,11 @@ func removeCopilotIdeMcpLocked(toolID string) (bool, error) {
 		return false, fmt.Errorf("refusing to remove foreign Copilot VS Code MCP entry %s", toolID)
 	}
 	servers.Delete(toolID)
-	if err := writeCopilotFile(path, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, err
+	}
+	if err := writeCopilotFile(path, content); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -916,7 +1077,7 @@ func CopilotMcpBounded(toolID string, ide bool) bool {
 	path := util.CopilotPathsResolved().McpConfig
 	child := "mcpServers"
 	if ide {
-		if ProjectLocalDisabled {
+		if !IdeInProject() {
 			return true
 		}
 		path = copilotIdeMcpFile()
@@ -950,7 +1111,7 @@ func CopilotMcpBounded(toolID string, ide bool) bool {
 }
 
 func CopilotIdeMcpHas(toolID string) bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeMcpFile())
@@ -1036,7 +1197,7 @@ func syncCopilotIdeInstructionsLocked() error {
 		return nil
 	}
 	cliPath := util.CopilotPathsResolved().Instructions
-	contents, err := os.ReadFile(cliPath)
+	contents, err := util.ReadFileRetry(cliPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

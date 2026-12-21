@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
@@ -86,6 +88,29 @@ command:
 		}
 		argv = injectCodegraphPath(argv, workspace)
 	}
+	// Kill the active MCP server tree on interrupt/termination so no orphan
+	// child keeps serving after the client exits.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	defer func() {
+		signal.Stop(sigCh)
+		close(done)
+	}()
+	go func() {
+		select {
+		case <-sigCh:
+			mcpSpawnMu.Lock()
+			mcpSignalSeen = true
+			c := activeMcpChild.Load()
+			mcpSpawnMu.Unlock()
+			if c != nil {
+				util.KillProcessTree(c)
+			}
+			os.Exit(0)
+		case <-done:
+		}
+	}()
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		util.L.Err("mcp spawn: executable not found: " + argv[0])

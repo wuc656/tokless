@@ -60,9 +60,12 @@ func loadCache() (*cacheShape, bool) {
 	return &obj, fresh
 }
 
+// VersionCacheReadOnly makes saveCache a no-op for doctor and --dry-run.
+var VersionCacheReadOnly bool
+
 func saveCache(m map[string]VersionInfo) {
 	p := cachePath()
-	if p == "" {
+	if p == "" || VersionCacheReadOnly {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
@@ -166,14 +169,12 @@ func npmViewFields(spec string, fields ...string) map[string]string {
 	c := exec.CommandContext(ctx, npmBin, append([]string{"info", spec}, append(fields, "--json")...)...)
 	PrepareSysProcAttr(c, true)
 	c.Env = append(os.Environ(), "NPM_CONFIG_PREFER_OFFLINE=false", "NPM_CONFIG_PREFER_ONLINE=true")
-	var out bytes.Buffer
-	c.Stdout = &out
-	c.Stderr = nil
-	if err := c.Run(); err != nil {
+	out, err := CappedOutput(c)
+	if err != nil {
 		return nil
 	}
 	res := map[string]string{}
-	raw := bytes.TrimSpace(out.Bytes())
+	raw := bytes.TrimSpace(out)
 	var obj map[string]any
 	if json.Unmarshal(raw, &obj) == nil {
 		for k, v := range obj {

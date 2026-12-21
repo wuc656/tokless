@@ -74,7 +74,7 @@ func readAntigravityShimState() (antigravityShimState, bool) {
 }
 
 func antigravityFileDigest(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := util.ReadFileRetry(path)
 	if err != nil {
 		return "", err
 	}
@@ -132,8 +132,8 @@ func renderAntigravityShim() string {
 		return "@echo off\r\n" +
 			"setlocal\r\n" +
 			"rem " + antigravityShimMarker + "\r\n" +
-			"set \"REAL=" + antigravityRealBinFile() + "\"\r\n" +
-			"set \"TOKLESS=" + util.ToklessAbsStrict() + "\"\r\n" +
+			"set \"REAL=" + util.BatchEscape(antigravityRealBinFile()) + "\"\r\n" +
+			"set \"TOKLESS=" + util.BatchEscape(util.ToklessAbsStrict()) + "\"\r\n" +
 			"set \"URL=" + u + "\"\r\n" +
 			"\"%TOKLESS%\" __proxy-ensure >nul 2>&1\r\n" +
 			"\"%SystemRoot%\\System32\\curl.exe\" -fsS --connect-timeout 1 --max-time 1 \"%URL%/health\" >nul 2>&1\r\n" +

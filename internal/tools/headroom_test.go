@@ -32,6 +32,15 @@ func setupHeadroomHome(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	// A fake OpenCode v1 keeps v1 detection hermetic on machines with only
+	// v2 installed, where opencode wiring would otherwise no-op vacuously.
+	if util.IsWin {
+		if err := os.WriteFile(filepath.Join(fakeBin, "opencode.bat"), []byte("@echo off\r\necho 1.0.0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(filepath.Join(fakeBin, "opencode"), []byte("#!/bin/sh\necho 1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TOKLESS_TEST", "1")
 	agents.SetIdeProjectRoot(home)
@@ -106,6 +115,11 @@ func TestHeadroomWiresEverySupportedAgentIdempotently(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(cliBin, cli), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if util.IsWin {
+			if err := os.WriteFile(filepath.Join(cliBin, cli+".bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	t.Setenv("PATH", cliBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, agent := range []string{"claude", "codex", "opencode", "omp", "kilo", "pi", "droid", "antigravity", "copilot", "cline"} {
@@ -121,6 +135,57 @@ func TestHeadroomWiresEverySupportedAgentIdempotently(t *testing.T) {
 				t.Fatalf("unwire = %v, %v; verify=%v", ok, err, headroomVerify(agent))
 			}
 		})
+	}
+}
+
+// Half-wired Copilot (CLI wired, VS Code applicable but unwired) must still
+// be seen as present and unwired through the shared proxy helpers.
+func TestHeadroomUnwireCopilotHalfWired(t *testing.T) {
+	home := setupHeadroomHome(t)
+	shimDir := filepath.Dir(util.ToklessPersistedAbs())
+	if shimDir == "." || shimDir == "" {
+		t.Fatal("unexpected tokless shim dir")
+	}
+	realBin := t.TempDir()
+	copilot := "copilot"
+	if util.IsWin {
+		copilot = "copilot.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(realBin, copilot), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if util.IsWin {
+		if err := os.WriteFile(filepath.Join(realBin, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", realBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ext := filepath.Join(home, "extensions")
+	if err := os.MkdirAll(filepath.Join(ext, "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VSCODE_EXTENSIONS", ext)
+	if !agents.CopilotVSCodeProxyApplicable() {
+		t.Fatal("VS Code surface should be applicable")
+	}
+	if changed, _ := agents.ConfigureCopilotCLIProxy(); !changed {
+		t.Fatal("CLI proxy not wired")
+	}
+	if agents.CopilotProxyWired() {
+		t.Fatal("CLI-only wiring must not verify while VS Code surface applies")
+	}
+	if !agents.CopilotProxyPresent() || !agents.ProxyAgentPresent("copilot") {
+		t.Fatal("half-wired Copilot not reported present")
+	}
+	if got := headroom.WiredAnyFor["copilot"](); got == nil || !*got {
+		t.Fatalf("headroom WiredAnyFor[copilot] = %v, want true", got)
+	}
+	ok, err := headroom.UnwireFor["copilot"](core.RunOpts{})
+	if err != nil || !ok {
+		t.Fatalf("unwire half-wired Copilot = %v, %v", ok, err)
+	}
+	if agents.CopilotProxyPresent() {
+		t.Fatal("Copilot proxy wiring remains after unwire")
 	}
 }
 
@@ -167,6 +232,63 @@ func TestHeadroomRefusesDirectUserServer(t *testing.T) {
 	raw, _ = util.ReadFileSafe(p.Settings)
 	if raw != original {
 		t.Fatalf("user file not restored byte-exactly: %s", raw)
+	}
+}
+
+func TestHeadroomUnwireOmpPreexistingAndNoStateExactConfig(t *testing.T) {
+	cases := []struct {
+		name             string
+		preexistingState bool
+	}{
+		{name: "preexisting ownership record", preexistingState: true},
+		{name: "no ownership state", preexistingState: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupHeadroomHome(t)
+			ompDir := agents.OmpAgentDirResolved()
+			if err := util.EnsureDir(ompDir); err != nil {
+				t.Fatal(err)
+			}
+			modelsPath := filepath.Join(ompDir, "models.yml")
+			configPath := filepath.Join(ompDir, "config.yml")
+			if err := util.WriteFile(modelsPath, "models:\n  x: y\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := util.WriteFile(configPath, ""); err != nil {
+				t.Fatal(err)
+			}
+			if changed, _ := agents.ConfigureOmpProxy(); !changed {
+				t.Fatal("omp configure failed")
+			}
+			statePath := filepath.Join(util.ToklessDataDir(), "omp-role-prev")
+			if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if tc.preexistingState {
+				if changed, _ := agents.ConfigureOmpProxy(); changed {
+					t.Fatal("preexisting exact configure should be a no-op")
+				}
+				if _, err := os.Stat(statePath); err != nil {
+					t.Fatalf("preexisting ownership state not recorded: %v", err)
+				}
+			}
+			modelsBefore, _ := util.ReadFileSafe(modelsPath)
+			configBefore, _ := util.ReadFileSafe(configPath)
+			ok, err := headroom.UnwireFor["omp"](core.RunOpts{})
+			if err != nil {
+				t.Fatalf("unwire error: %v", err)
+			}
+			if ok {
+				t.Fatal("unwire should report no change when nothing is tokless-owned")
+			}
+			if got, _ := util.ReadFileSafe(modelsPath); got != modelsBefore {
+				t.Fatalf("models.yml changed:\n%s", got)
+			}
+			if got, _ := util.ReadFileSafe(configPath); got != configBefore {
+				t.Fatalf("config.yml changed:\n%s", got)
+			}
+		})
 	}
 }
 

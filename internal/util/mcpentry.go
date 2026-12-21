@@ -33,13 +33,6 @@ func EqualPaths(a, b string) bool {
 	return false
 }
 
-// IsToklessCommand reports whether a command name/path points to tokless or toklessw.
-func IsToklessCommand(cmd string) bool {
-	base := strings.ToLower(filepath.Base(cmd))
-	base = strings.TrimSuffix(base, ".exe")
-	return base == "tokless" || base == "toklessw"
-}
-
 // CommandMatches reports whether have and want refer to the same binary or command.
 func CommandMatches(have, want string) bool {
 	if have == want {

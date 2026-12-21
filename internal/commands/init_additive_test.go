@@ -207,9 +207,15 @@ func assertTreeUnchanged(t *testing.T, root string, before map[string]string) {
 func withWireStub(t *testing.T, toolID, agentID string, fn core.AgentFn) {
 	t.Helper()
 	tool := core.GetTool(toolID)
-	saved := tool.WireFor[agentID]
+	saved, had := tool.WireFor[agentID]
 	tool.WireFor[agentID] = fn
-	t.Cleanup(func() { tool.WireFor[agentID] = saved })
+	t.Cleanup(func() {
+		if had {
+			tool.WireFor[agentID] = saved
+		} else {
+			delete(tool.WireFor, agentID)
+		}
+	})
 }
 
 // TestRunInitNoProjectLeavesCursorProjectAlone checks that --no-project skips Cursor project rules and their hook.
@@ -423,7 +429,7 @@ func TestRunInitCursorToolFailureKeepsOtherRules(t *testing.T) {
 	if !util.Exists(filepath.Join(rules, "code-index.mdc")) {
 		t.Fatal("a failed tool removed the rule of a wired tool")
 	}
-	if util.Exists(filepath.Join(rules, "principles.mdc")) {
+	if util.Exists(filepath.Join(rules, "surgical-coding.mdc")) {
 		t.Fatal("the rule of the failed tool survived")
 	}
 	if !agents.HasCursorProjectRulesHook() {

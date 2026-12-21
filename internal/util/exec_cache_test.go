@@ -31,16 +31,10 @@ func resetExecCaches(t *testing.T) {
 	binaryHealthMu.Lock()
 	binaryHealthMem = map[string]binaryHealthEntry{}
 	binaryHealthMu.Unlock()
-	whichMu.Lock()
-	whichCache = map[string]string{}
-	whichMu.Unlock()
 	t.Cleanup(func() {
 		binaryHealthMu.Lock()
 		binaryHealthMem = map[string]binaryHealthEntry{}
 		binaryHealthMu.Unlock()
-		whichMu.Lock()
-		whichCache = map[string]string{}
-		whichMu.Unlock()
 	})
 }
 

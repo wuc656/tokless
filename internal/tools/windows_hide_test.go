@@ -49,9 +49,9 @@ func TestPluginSpawnsHideWindowsConsole(t *testing.T) {
 		src    string
 		marker string
 	}{
-		"kilo rtk":        {kiloRtkPluginSource(`C:\rtk.exe`), "${rtk} rtk-rewrite"},
-		"pi rtk":          {fmt.Sprintf(piRtkExtension, `"C:\\tokless.exe"`), "pi.exec(TOKLESS_BIN"},
-		"pi codegraph":    {piCodegraphIndexSource(`C:\tokless.exe`), "pi.exec(TOKLESS"},
+		"kilo rtk":     {kiloRtkPluginSource(`C:\rtk.exe`), "${rtk} rtk-rewrite"},
+		"pi rtk":       {fmt.Sprintf(piRtkExtension, `"C:\\tokless.exe"`), "pi.exec(TOKLESS_BIN"},
+		"pi codegraph": {piCodegraphIndexSource(`C:\tokless.exe`), "pi.exec(TOKLESS"},
 	}
 	for name, tmpl := range hostTemplates {
 		if !strings.Contains(tmpl.src, tmpl.marker) {

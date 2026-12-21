@@ -173,39 +173,9 @@ func executableNames(bin string) []string {
 // that cannot be spawned directly.
 var executableExts = map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
 
-var (
-	whichMu    sync.Mutex
-	whichCache = map[string]string{}
-)
-
-func whichCacheKey(bin, pathEnv string) string {
-	win := "0"
-	if IsWin {
-		win = "1"
-	}
-	return bin + "\x00" + pathEnv + "\x00" + os.Getenv("PATHEXT") + "\x00" + win
-}
-
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
 func Which(bin string) string {
-	pathEnv := os.Getenv("PATH")
-	key := whichCacheKey(bin, pathEnv)
-	whichMu.Lock()
-	if cached, ok := whichCache[key]; ok {
-		whichMu.Unlock()
-		return cached
-	}
-	whichMu.Unlock()
-	found := whichUncached(bin, pathEnv)
-	if found != "" {
-		whichMu.Lock()
-		if len(whichCache) > 512 {
-			whichCache = map[string]string{}
-		}
-		whichCache[key] = found
-		whichMu.Unlock()
-	}
-	return found
+	return whichUncached(bin, os.Getenv("PATH"))
 }
 
 func whichUncached(bin, pathEnv string) string {

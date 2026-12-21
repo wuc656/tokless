@@ -5,6 +5,10 @@ import (
 )
 
 func TestEqualPaths(t *testing.T) {
+	origIsWin := IsWin
+	t.Cleanup(func() { IsWin = origIsWin })
+
+	IsWin = true
 	if !EqualPaths("C:\\foo\\bar.cmd", "c:/foo/bar.cmd") {
 		t.Errorf("expected EqualPaths to be true for slash and case differences")
 	}
@@ -13,6 +17,11 @@ func TestEqualPaths(t *testing.T) {
 	}
 	if EqualPaths("C:\\foo\\bar.cmd", "C:\\foo\\baz.cmd") {
 		t.Errorf("expected EqualPaths to be false for different files")
+	}
+
+	IsWin = false
+	if EqualPaths("/foo/Bar", "/foo/bar") {
+		t.Errorf("expected EqualPaths to be case-sensitive on POSIX")
 	}
 }
 
@@ -26,6 +35,9 @@ func TestCommandMatches(t *testing.T) {
 }
 
 func TestArgsEqual(t *testing.T) {
+	origIsWin := IsWin
+	IsWin = true
+	t.Cleanup(func() { IsWin = origIsWin })
 	a := []any{"run-mcp", "--agent", "codex", "cmd", "/c", "C:\\tools\\codegraph.CMD", "serve", "--mcp"}
 	b := []string{"run-mcp", "--agent", "codex", "cmd", "/c", "C:\\tools\\codegraph.cmd", "serve", "--mcp"}
 	if !ArgsEqual(a, b) {

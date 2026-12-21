@@ -2297,6 +2297,12 @@ func TestAdoptCompatibleProxyMatchesWrappedPythonLauncher(t *testing.T) {
 			Start:      "Mon Jan  1 00:00:00 2026",
 		}, nil
 	}
+	if runtime.GOOS == "linux" {
+		allowed := headroomAllowedBaseURLs()
+		proxyProcessEnv = func(pid int) map[string]string {
+			return map[string]string{"HEADROOM_ALLOWED_BASE_URLS": allowed}
+		}
+	}
 	if !adoptCompatibleProxy(ProxyPort()) {
 		t.Fatal("adoptCompatibleProxy() = false, want true for python-wrapped launcher")
 	}

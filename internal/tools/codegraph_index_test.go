@@ -13,8 +13,12 @@ import (
 
 func writeCodegraphIndexScript(t *testing.T, body string) (string, string) {
 	t.Helper()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "calls")
+	prefix := t.TempDir()
+	dir := filepath.Join(prefix, "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(prefix, "calls")
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo 1.2.3; exit 0; fi\n" +
 		"echo \"$*\" >> \"$CODEGRAPH_LOG\"\n" + body + "\n"
@@ -23,6 +27,8 @@ func writeCodegraphIndexScript(t *testing.T, body string) (string, string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("npm_config_prefix", prefix)
+	t.Setenv("NPM_CONFIG_PREFIX", prefix)
 	t.Setenv("CODEGRAPH_LOG", log)
 	t.Setenv("TOKLESS_TEST", "")
 	return dir, log

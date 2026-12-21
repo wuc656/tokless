@@ -21,11 +21,13 @@ func EqualPaths(a, b string) bool {
 		return true
 	}
 	if IsWin {
-		if strings.EqualFold(cleanA, cleanB) {
+		normA := strings.ReplaceAll(cleanA, "\\", "/")
+		normB := strings.ReplaceAll(cleanB, "\\", "/")
+		if strings.EqualFold(normA, normB) {
 			return true
 		}
-		baseA := strings.TrimSuffix(strings.ToLower(cleanA), filepath.Ext(cleanA))
-		baseB := strings.TrimSuffix(strings.ToLower(cleanB), filepath.Ext(cleanB))
+		baseA := strings.TrimSuffix(strings.ToLower(normA), strings.ToLower(filepath.Ext(normA)))
+		baseB := strings.TrimSuffix(strings.ToLower(normB), strings.ToLower(filepath.Ext(normB)))
 		if baseA == baseB {
 			return true
 		}
@@ -44,8 +46,8 @@ func CommandMatches(have, want string) bool {
 	if IsToklessCommand(have) && IsToklessCommand(want) {
 		return true
 	}
-	baseHave := filepath.Base(have)
-	baseWant := filepath.Base(want)
+	baseHave := filepath.Base(strings.ReplaceAll(have, "\\", "/"))
+	baseWant := filepath.Base(strings.ReplaceAll(want, "\\", "/"))
 	if IsWin {
 		baseHave = strings.ToLower(strings.TrimSuffix(baseHave, filepath.Ext(baseHave)))
 		baseWant = strings.ToLower(strings.TrimSuffix(baseWant, filepath.Ext(baseWant)))
@@ -194,7 +196,7 @@ func IsToklessOrToolMcpEntry(toolID string, v any) bool {
 		return false
 	}
 	cmdLower := strings.ToLower(cmd)
-	cmdBase := strings.ToLower(filepath.Base(cmd))
+	cmdBase := strings.ToLower(filepath.Base(strings.ReplaceAll(cmd, "\\", "/")))
 	cmdBase = strings.TrimSuffix(cmdBase, ".exe")
 	cmdBase = strings.TrimSuffix(cmdBase, ".cmd")
 	cmdBase = strings.TrimSuffix(cmdBase, ".bat")
@@ -213,7 +215,7 @@ func IsToklessOrToolMcpEntry(toolID string, v any) bool {
 			return false
 		}
 		for i, a := range args {
-			aBase := strings.ToLower(filepath.Base(a))
+			aBase := strings.ToLower(filepath.Base(strings.ReplaceAll(a, "\\", "/")))
 			aBase = strings.TrimSuffix(aBase, ".exe")
 			aBase = strings.TrimSuffix(aBase, ".cmd")
 			aBase = strings.TrimSuffix(aBase, ".bat")
@@ -239,7 +241,7 @@ func IsToklessOrToolMcpEntry(toolID string, v any) bool {
 	// 3. Command wrapper (e.g. cmd.exe /c path\to\tool.cmd or npx --no-install tool)
 	if (cmdBase == "cmd" || cmdBase == "npx") && len(args) > 0 {
 		for _, a := range args {
-			aBase := strings.ToLower(filepath.Base(a))
+			aBase := strings.ToLower(filepath.Base(strings.ReplaceAll(a, "\\", "/")))
 			aBase = strings.TrimSuffix(aBase, ".exe")
 			aBase = strings.TrimSuffix(aBase, ".cmd")
 			aBase = strings.TrimSuffix(aBase, ".bat")

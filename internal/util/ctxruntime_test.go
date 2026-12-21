@@ -140,7 +140,7 @@ func TestResolveContextModePrefersPathBinaryPackage(t *testing.T) {
 	pkg := filepath.Join(t.TempDir(), "lib", "node_modules", "context-mode")
 	os.MkdirAll(pkg, 0o755)
 	os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"name":"context-mode","version":"2.0.2","bin":{"context-mode":"cli.mjs"}}`), 0o644)
-	os.WriteFile(filepath.Join(pkg, "cli.mjs"), nil, 0o644)
+	os.WriteFile(filepath.Join(pkg, "cli.mjs"), nil, 0o755)
 	binDir := filepath.Join(t.TempDir(), "bin")
 	os.MkdirAll(binDir, 0o755)
 	if err := os.Symlink(filepath.Join(pkg, "cli.mjs"), filepath.Join(binDir, "context-mode")); err != nil {

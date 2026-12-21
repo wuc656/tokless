@@ -155,7 +155,7 @@ func isExecutableFile(fi os.FileInfo) bool {
 	if fi == nil || fi.IsDir() {
 		return false
 	}
-	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0 {
+	if runtime.GOOS != "windows" && !IsWin && fi.Mode().Perm()&0o111 == 0 {
 		return false
 	}
 	return true

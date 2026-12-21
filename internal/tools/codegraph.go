@@ -501,7 +501,7 @@ func initializeCodegraphIndex(dir string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), codegraphIndexTimeout)
 	defer cancel()
 	command, args, _ := resolveCodegraphCommand("init")
-	result := util.Run(command, args, util.RunOptions{Cwd: dir, Capture: true, Ctx: ctx})
+	result := util.Run(command, args, util.RunOptions{Cwd: dir, Capture: true, Ctx: ctx, Env: []string{"CODEGRAPH_DIR="}})
 	if result.Code == 0 {
 		return true, nil
 	}

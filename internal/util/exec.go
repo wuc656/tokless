@@ -216,6 +216,14 @@ func whichUncached(bin, pathEnv string) string {
 			if fi, err := os.Stat(p); err == nil && isExecutableFile(fi) {
 				return p
 			}
+			if runtime.GOOS != "windows" && ext != "" {
+				if low := strings.ToLower(ext); low != ext {
+					lp := filepath.Join(dir, bin+low)
+					if fi, err := os.Stat(lp); err == nil && isExecutableFile(fi) {
+						return lp
+					}
+				}
+			}
 		}
 	}
 	return ""

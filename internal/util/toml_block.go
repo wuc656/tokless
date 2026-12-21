@@ -18,9 +18,11 @@ func tomlNormalize(src string) (string, tomlStyle) {
 		st.bom = true
 		src = strings.TrimPrefix(src, tomlBOM)
 	}
-	if strings.Contains(src, "\r\n") {
-		st.crlf = true
+	if strings.ContainsAny(src, "\r") {
+		rest := strings.ReplaceAll(src, "\r\n", "")
+		st.crlf = !strings.ContainsAny(rest, "\r\n")
 		src = strings.ReplaceAll(src, "\r\n", "\n")
+		src = strings.ReplaceAll(src, "\r", "\n")
 	}
 	return src, st
 }
@@ -96,20 +98,22 @@ func tomlMaskStrings(src string) (masked string, hid bool) {
 			}
 			i += nl
 		case strings.HasPrefix(src[i:], `"""`) || strings.HasPrefix(src[i:], "'''"):
-			delim, stop := src[i:i+3], len(src)
+			delim, stop, closed := src[i:i+3], len(src), false
 			for j := i + 3; j+3 <= len(src); j++ {
 				if delim == `"""` && src[j] == '\\' {
 					j++
 				} else if src[j:j+3] == delim {
-					stop = j + 3
+					stop, closed = j+3, true
 					for k := 0; k < 2 && stop < len(src) && src[stop] == delim[0]; k++ {
 						stop++
 					}
 					break
 				}
 			}
-			for _, line := range strings.Split(src[i:stop], "\n") {
-				hid = hid || isHeaderLine(strings.TrimSpace(line))
+			if closed {
+				for _, line := range strings.Split(src[i:stop], "\n") {
+					hid = hid || isHeaderLine(strings.TrimSpace(line))
+				}
 			}
 			for j := i; j < stop; j++ {
 				if b[j] != '\n' {
@@ -163,6 +167,9 @@ func tomlUnsafeReason(src, header string) string {
 	masked, hid := tomlMaskStrings(src)
 	if hid {
 		return "multi-line string"
+	}
+	if tomlHasUnterminatedString(src) {
+		return "unterminated string"
 	}
 	if _, _, headers, quoted, arrays, _ := tomlBlockSpan(src, header); quoted > 0 || arrays > 0 || headers > 1 {
 		return "ambiguous table shape"

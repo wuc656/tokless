@@ -193,6 +193,9 @@ func TestConfigurePiMcpBuiltinFormatAndMigration(t *testing.T) {
 	if !strings.Contains(util.StringifyJSON(em), "KEEP_ME") {
 		t.Fatalf("extra keys on the migrated entry were dropped: %s", raw)
 	}
+	if !strings.Contains(util.StringifyJSON(em), "KEEP_ME") {
+		t.Fatalf("extra keys on the migrated entry were dropped: %s", raw)
+	}
 	mine, _ := sv.(*util.OrderedMap).Get("mine")
 	mm := mine.(*util.OrderedMap)
 	if mc, _ := mm.Get("command"); mc != "npx" {

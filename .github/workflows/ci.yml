@@ -46,6 +46,10 @@ jobs:
           npm install -g context-mode@latest @colbymchenry/codegraph
           go test -p 2 -count=1 ./...
 
+      - name: Test download stats script
+        shell: bash
+        run: python3 scripts/test_downloads.py
+
       - name: Build
         run: go build ./...
 

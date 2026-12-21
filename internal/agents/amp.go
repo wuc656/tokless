@@ -48,6 +48,9 @@ func updateAmpRtkPermissions(remove bool, commands []string, commandListAvailabl
 	if exists && !ok {
 		return false
 	}
+	if remove && !exists {
+		return false
+	}
 
 	// Amp permissions are priority-ordered (first match wins), so the rtk
 	// allowlist must sit ahead of any user catch-all (e.g. an `ask` on `*`).

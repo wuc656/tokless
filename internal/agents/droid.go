@@ -125,7 +125,7 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		entry.Set("enabledTools", tools)
 	}
 
-	if existing, ok := servers.Get(toolID); ok {
+	if existing, ok := servers.Get(toolID); ok && !upstreamCodegraphEntry(toolID, existing) {
 		em, ok := existing.(*util.OrderedMap)
 		if !ok {
 			return false, f
@@ -140,10 +140,8 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		if !util.IsToklessOrToolMcpEntry(toolID, existing) && !util.CommandMatches(ecStr, spawn.Command) {
 			return false, f
 		}
-		for _, k := range em.Keys() {
-			if k != "command" && k != "args" && k != "enabledTools" {
-				return false, f
-			}
+		if !droidMcpEntryToklessShaped(em, spawn, toolID) {
+			return false, f
 		}
 	}
 
@@ -160,6 +158,60 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		file = f
 	}
 	return changed, file
+}
+
+// droidMcpArgsManaged accepts args an earlier install wrote, such as a target
+// path from a previous Node version.
+func droidMcpArgsManaged(toolID string, v any) bool {
+	args, ok := ompStrings(v)
+	if !ok {
+		return false
+	}
+	switch toolID {
+	case "codegraph":
+		return len(args) > 3 && args[0] == "run-mcp" && args[1] == "--agent" && args[2] == "droid" && ompCodegraphTarget(args[3:])
+	case "context-mode":
+		_, target, ok := util.SplitContextModeArgs(args)
+		return ok && ompContextModeTarget(target)
+	case "projectmem":
+		return len(args) == 4 && args[0] == "run-mcp" && args[1] == "--tool" && args[2] == "projectmem" && isOmpBinary(args[3], "pjm-mcp")
+	}
+	return false
+}
+
+func droidMcpEntryToklessShaped(em *util.OrderedMap, spawn util.McpSpawn, toolID string) bool {
+	_, hasTools := droidEnabledTools[toolID]
+	for _, k := range em.Keys() {
+		switch k {
+		case "command", "args", "type":
+		case "enabledTools":
+			if !hasTools {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if ec, _ := em.Get("command"); ec != spawn.Command {
+		return false
+	}
+	if ea, exists := em.Get("args"); exists {
+		if !argsEq(ea, spawn.Args) && !droidMcpArgsManaged(toolID, ea) {
+			return false
+		}
+	}
+	if et, exists := em.Get("enabledTools"); exists {
+		arr, ok := et.([]any)
+		if !ok {
+			return false
+		}
+		for _, v := range arr {
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // enabledToolsEq compares an enabledTools value read from JSONC (any) against
@@ -225,7 +277,7 @@ func RemoveDroidMcp(toolID string) bool {
 	}
 	if em, ok := existing.(*util.OrderedMap); ok {
 		for _, k := range em.Keys() {
-			if k != "command" && k != "args" && k != "enabledTools" {
+			if k != "command" && k != "args" && k != "enabledTools" && k != "type" {
 				return false
 			}
 		}
@@ -648,7 +700,7 @@ func RemoveDroidCodegraphIndexHook() {
 
 // HasDroidCodegraphIndexHook reports whether the codegraph SessionStart hook is installed.
 func HasDroidCodegraphIndexHook() bool {
-	return droidHasHook("SessionStart", "index --auto droid")
+	return droidHasManagedHook("SessionStart", "", true, "index", "--auto", "droid")
 }
 
 // --- Context-Mode: MCP + AGENTS.md instruction only, no PreToolUse hook (agy pattern) ---
@@ -756,11 +808,15 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 		}
 		upstream := normalizedHeadroomUpstream(base, "openai-completions")
 		endpoint := ProxyEndpointFor("droid")
-		if droidGatewayBase(base) {
+		if isBYOKGatewayBase(base) {
 			if route, exists := util.ReadBYOKRoute("droid:" + id); exists {
 				if current, exists := headers.Get("X-Tokless-Route"); exists && current == util.BYOKRouteHeader(route) {
 					routed[id] = true
 					found = true
+					if entry := stash[id]; entry.BaseURL != "" && !sameProxyBase(base, byokGatewayBase(entry.BaseURL)) {
+						model.Set("baseUrl", byokGatewayBase(entry.BaseURL))
+						changed = true
+					}
 					continue
 				}
 			}
@@ -788,7 +844,7 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 			routed[id] = true
 			continue
 		}
-		routeEndpoint, routeHeader, previousRoute, routeOK := registerBYOKRoute("droid", id, "openai-completions", upstream)
+		routeHeader, previousRoute, routeOK := registerBYOKRoute("droid", id, "openai-completions", upstream)
 		if strings.HasPrefix(strings.ToLower(upstream), "https://") && !routeOK {
 			for _, route := range registeredRoutes {
 				_ = rollbackBYOKRoute("droid", route.id, route.previous)
@@ -796,7 +852,7 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 			return false, true, nil
 		}
 		if routeOK {
-			endpoint = routeEndpoint
+			endpoint = byokGatewayBase(base)
 			registeredRoutes = append(registeredRoutes, byokRouteRollback{id: id, previous: previousRoute})
 		}
 		hadHeader, header := false, ""
@@ -842,12 +898,6 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 }
 
 func droidSettingsFile() string { return filepath.Join(droidDir(), "settings.json") }
-
-// droidGatewayBase reports the tokless BYOK gateway (droid stores /v1 form; registry the bare host).
-func droidGatewayBase(base string) bool {
-	gateway := util.BYOKGatewayEndpoint()
-	return sameProxyBase(base, gateway) || sameProxyBase(base, gateway+"/v1")
-}
 
 // droidEntryManaged reports the reserved headroom entry, ignoring droid-rewritten id/index/noImageSupport; other extras mean foreign.
 func droidEntryManaged(em, desired *util.OrderedMap) bool {
@@ -1149,7 +1199,7 @@ func removeDroidProxyLocked() bool {
 			routeHeader, routeHeaderOK := headers.Get("X-Tokless-Route")
 			matchesProxy := sameProxyBase(base, ProxyEndpointFor("droid")) && headerOK
 			route, routeExists := util.ReadBYOKRoute("droid:" + id)
-			matchesBYOK := routeExists && droidGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
+			matchesBYOK := routeExists && isBYOKGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
 			if !matchesProxy && !matchesBYOK {
 				remaining[id] = entry
 				continue
@@ -1296,7 +1346,7 @@ func DroidProxyWired() bool {
 				routeHeader, routeHeaderOK := headers.Get("X-Tokless-Route")
 				matchesProxy := sameProxyBase(base, ProxyEndpointFor("droid")) && headerOK && upstream == entry.Upstream
 				route, routeExists := util.ReadBYOKRoute("droid:" + id)
-				matchesBYOK := routeExists && droidGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
+				matchesBYOK := routeExists && isBYOKGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
 				if matchesProxy || matchesBYOK {
 					found = true
 				}

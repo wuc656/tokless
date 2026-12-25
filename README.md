@@ -88,6 +88,9 @@ tokless --agents claude,opencode     # wire just these harnesses
 tokless --tools rtk,codegraph        # wire just these tools
 ```
 
+`--tools` unwires every tool you leave out and remembers that choice. Add
+`--add` to keep the rest wired. `--agents` never unwires other harnesses.
+
 ### Copy this for your harness
 
 ```text
@@ -134,7 +137,7 @@ Tools
 ```bash
 tokless                           # install + wire everything (safe to re-run)
 tokless --agents claude,codex     # wire only these harnesses
-tokless --tools rtk,codegraph     # wire only these tools
+tokless --tools rtk,codegraph     # wire only these tools (unwires the rest; see --add)
 tokless --dry-run                 # preview every write, change nothing
 tokless --tools codegraph --add   # add tools, keep the rest wired
 tokless --no-project              # skip setup in the current repository
@@ -217,13 +220,12 @@ Without tokless, the harness re-reads the raw tree every session and Bash output
     <tr><td nowrap><b>Grok Build</b></td><td align="center">Hook</td><td align="center">MCP + Hook</td><td align="center">MCP</td><td align="center">BYOK + OAuth</td></tr>
     <tr><td nowrap><b>Kilo Code</b></td><td align="center">Plugin</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td></tr>
     <tr><td nowrap><b>Amp</b></td><td align="center">Plugin</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">—</td></tr>
-    <tr><td nowrap><b>Kimi Code</b></td><td align="center">—</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td></tr>
+    <tr><td nowrap><b>Kimi Code</b></td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td></tr>
     <tr><td nowrap><b>ZCode</b></td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td></tr>
     <tr><td nowrap><b>DeepSeek</b></td><td align="center">Patch</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td></tr>
   </tbody>
 </table>
 
-- Kimi Code has no rtk mechanism yet (its CLI exposes no PreToolUse hook) — rtk skipped, all other tools wired.
 - Grok is routed, Cursor's route is deprecated, and Amp is never auto-wired — see [Headroom](#headroom--the-local-proxy).
 
 ### Per-harness config locations
@@ -245,13 +247,13 @@ Where each tool lands. `mcp.json`-style shapes hold MCP server entries; instruct
 | Grok Build | `~/.grok/config.toml` (`[mcp_servers.*]`, hooks) | `~/.grok/rules/AGENTS.md` |
 | Kilo Code | `~/.config/kilo/kilo.jsonc` (`mcp.*`) | harness instructions block |
 | Amp | `~/.config/amp/settings.json` (`amp.mcpServers.*`) | `~/.config/amp/AGENTS.md` |
-| Kimi Code | `~/.kimi-code/mcp.json` (+ `~/.kimi-code/config.toml`) | `~/.kimi-code/AGENTS.md` |
+| Kimi Code | `~/.kimi-code/mcp.json` (+ `~/.kimi-code/config.toml` for hooks, permissions, routes) | `~/.kimi-code/AGENTS.md` |
 | ZCode | `~/.zcode/cli/config.json` (`mcp.servers.*`, plugin `tokless-mcp`) | `~/.zcode/AGENTS.md` |
 | DeepSeek | `~/.dsh/cordis.patch.yml` (`mcp_servers.*` insert rows) | `~/.dsh/AGENTS.md` |
 
 Foreign (non-tokless) entries are never overwritten; tokless verifies its own entries after every write and reports the result in `tokless doctor`.
 
-OpenCode v2 resolves its config dir in this order: `OPENCODE_CONFIG_DIR_V2`, then `~/.config/opencode2` (wrapper convention), then the shared `~/.config/opencode` (plain v2 default). v1 keeps the original shape; v2 entries additionally carry the v2 forms, and unwires are version-scoped.
+OpenCode v2 resolves its config dir in this order: `OPENCODE_CONFIG_DIR_V2`, then `OPENCODE_CONFIG_DIR` when it names an `opencode2` directory, then `~/.config/opencode2` (wrapper convention), then the shared `~/.config/opencode` (plain v2 default). v1 keeps the original shape; v2 entries additionally carry the v2 forms, and unwires are version-scoped.
 
 ### Headroom — the local proxy
 

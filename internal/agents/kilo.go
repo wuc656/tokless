@@ -33,13 +33,14 @@ func kiloProjectDir() string {
 }
 
 // KiloProjectFile resolves a path inside a legacy project .kilo directory.
+// It returns "" when a symlink would lead outside the project.
 func KiloProjectFile(name ...string) string {
 	root := kiloProjectDir()
 	if root == "" {
 		return ""
 	}
-	parts := append([]string{root, ".kilo"}, name...)
-	return filepath.Join(parts...)
+	path, _ := util.SafeProjectPath(root, filepath.Join(append([]string{".kilo"}, name...)...))
+	return path
 }
 
 func KiloInstructionsPath() string {
@@ -486,11 +487,15 @@ func kiloNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEntr
 		}
 		upstream := normalizedHeadroomUpstream(base, "openai-completions")
 		endpoint := ProxyEndpointFor("kilo")
-		if sameProxyBase(base, util.BYOKGatewayEndpoint()) {
+		if isBYOKGatewayBase(base) {
 			if route, exists := util.ReadBYOKRoute("kilo:" + id); exists {
 				if current, exists := headers.Get("X-Tokless-Route"); exists && current == util.BYOKRouteHeader(route) {
 					routed[id] = true
 					found = true
+					if entry := stash[id]; entry.BaseURL != "" && !sameProxyBase(base, byokGatewayBase(entry.BaseURL)) {
+						options.Set(baseKey, byokGatewayBase(entry.BaseURL))
+						changed = true
+					}
 					continue
 				}
 			}
@@ -510,7 +515,7 @@ func kiloNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEntr
 			routed[id] = true
 			continue
 		}
-		routeEndpoint, routeHeader, previousRoute, routeOK := registerBYOKRoute("kilo", id, "openai-completions", upstream)
+		routeHeader, previousRoute, routeOK := registerBYOKRoute("kilo", id, "openai-completions", upstream)
 		if strings.HasPrefix(strings.ToLower(upstream), "https://") && !routeOK {
 			for _, route := range registeredRoutes {
 				_ = rollbackBYOKRoute("kilo", route.id, route.previous)
@@ -518,7 +523,7 @@ func kiloNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEntr
 			return false, true, nil
 		}
 		if routeOK {
-			endpoint = routeEndpoint
+			endpoint = byokGatewayBase(base)
 			registeredRoutes = append(registeredRoutes, byokRouteRollback{id: id, previous: previousRoute})
 		}
 		hadHeader, header := false, ""
@@ -690,6 +695,14 @@ func removeKiloProxyLocked() bool {
 	p := util.KiloPathsResolved()
 	configRaw, configExists := util.ReadFileSafe(p.Config)
 	stashRaw, stashExists := util.ReadFileSafe(proxyRouteStashPath("kilo"))
+	var kiloRoutes []BYOKRoute
+	if routes, err := util.ReadBYOKRoutes(); err == nil {
+		for _, route := range routes {
+			if strings.HasPrefix(route.ID, "kilo:") {
+				kiloRoutes = append(kiloRoutes, route)
+			}
+		}
+	}
 	legacyRemoved := removeKiloNativeLocked()
 	pluginWired := kiloTransportPluginPresent()
 	pluginRemoved := removeKiloTransportPlugin()
@@ -698,6 +711,7 @@ func removeKiloProxyLocked() bool {
 			_ = util.WriteFile(p.Config, configRaw)
 		}
 		restoreProxyRouteStashLogged("kilo", stashRaw, stashExists)
+		restoreDeletedBYOKRoutes(kiloRoutes)
 		return false
 	}
 	routeIDs := map[string]bool{}
@@ -719,6 +733,7 @@ func removeKiloProxyLocked() bool {
 				_ = util.WriteFile(p.Config, configRaw)
 			}
 			restoreProxyRouteStashLogged("kilo", stashRaw, stashExists)
+			restoreDeletedBYOKRoutes(kiloRoutes)
 			return false
 		}
 	}
@@ -762,7 +777,7 @@ func removeKiloNativeLocked() bool {
 			routeHeader, routeHeaderOK := headers.Get("X-Tokless-Route")
 			matchesProxy := sameProxyBase(base, ProxyEndpointFor("kilo")) && headerOK
 			route, routeExists := util.ReadBYOKRoute("kilo:" + id)
-			matchesBYOK := routeExists && sameProxyBase(base, util.BYOKGatewayEndpoint()) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
+			matchesBYOK := routeExists && isBYOKGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
 			if !matchesProxy && !matchesBYOK {
 				remaining[id] = entry
 				continue

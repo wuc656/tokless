@@ -95,30 +95,7 @@ func downloadToTemp(url string) (string, error) {
 	return f.Name(), nil
 }
 
-// DownloadAndExtractZip fetches a zip archive and unpacks it into dest.
-func DownloadAndExtractZip(url, dest string) error {
-	tmp, err := downloadToTemp(url)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-	return extractZipFlat(tmp, dest)
-}
-
-// extractZipStripRoot unpacks zipPath into dest, dropping the archive's
-// single root directory (node-vX-win-x64/...) so binaries land in dest.
-func extractZipStripRoot(zipPath, dest string) error {
-	return extractZip(zipPath, dest, true)
-}
-
-// extractZipFlat unpacks zipPath into dest as-is (MinGit zips have no root dir).
-func extractZipFlat(zipPath, dest string) error {
-	return extractZip(zipPath, dest, false)
-}
-
+// extractZip unpacks zipPath into dest; stripRoot drops the archive's single root directory.
 func extractZip(zipPath, dest string, stripRoot bool) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -151,37 +128,21 @@ func extractZip(zipPath, dest string, stripRoot bool) error {
 		if err != nil {
 			return err
 		}
-		writeErr := writeExtractedFile(target, rc, 0o755)
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		_, err = io.Copy(out, rc)
 		rc.Close()
-		if writeErr != nil {
-			return writeErr
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-// writeExtractedFile writes an extracted file to target. On Windows, if target exists
-// and is locked by a running process, it renames the existing file to a .old temp file
-// so the replacement file can be written without Access Denied errors.
-func writeExtractedFile(target string, src io.Reader, mode os.FileMode) error {
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		// Attempt rename of the existing file to an .old file (Windows allows moving a running executable)
-		oldPath := target + ".old"
-		_ = os.Remove(oldPath)
-		if renErr := os.Rename(target, oldPath); renErr == nil {
-			out, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-			_ = os.Remove(oldPath) // Will succeed if unlocked, or stay until process terminates
-		}
-	}
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, src)
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	return err
 }
 
 // nodeInstallDir is the user-local home for the zip-installed Node.
@@ -196,33 +157,9 @@ func nodeInstallDir() string {
 // installNodeWindowsZip installs Node LTS without winget: official zip from
 // nodejs.org, unpacked user-locally, PATH patched live + persisted.
 func installNodeWindowsZip() bool {
-	arch := nodeWinArch()
-	if arch == "" {
-		L.Err("unsupported Windows architecture for Node: " + runtime.GOARCH)
-		return false
-	}
-	entries, ok := fetchNodeIndex()
-	if !ok {
-		L.Err("couldn't reach nodejs.org to resolve the Node LTS version")
-		return false
-	}
-	v, ok := nodeLTSVersion(entries, "win-"+arch+"-zip")
-	if !ok {
-		L.Err("no Node LTS zip available for win-" + arch)
-		return false
-	}
-	url := "https://nodejs.org/dist/" + v + "/node-" + v + "-win-" + arch + ".zip"
-	L.Info("Downloading Node.js " + v + " from nodejs.org…")
-	tmp, err := downloadToTemp(url)
-	if err != nil {
-		L.Err("Node download failed: " + err.Error())
-		return false
-	}
-	defer os.Remove(tmp)
 	dest := nodeInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractZipStripRoot(tmp, dest); err != nil {
-		L.Err("Node unpack failed: " + err.Error())
+	if err := installNodeInto(dest, ""); err != nil {
+		L.Err(err.Error())
 		return false
 	}
 	PrependProcessPath(dest)

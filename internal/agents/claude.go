@@ -31,7 +31,7 @@ func claudeMcpDesired(toolID string) *util.OrderedMap {
 func ClaudeMcpOwned(toolID string, existing any) bool {
 	em, ok := existing.(*util.OrderedMap)
 	if ok && toolID == "codegraph" && util.BunOnlyUnix() {
-		return bareCodegraphEntry(em)
+		return upstreamCodegraphEntry(toolID, em)
 	}
 	if !ok || toolID != "context-mode" {
 		return false
@@ -391,7 +391,10 @@ func DisallowClaudeMcpToolProjectLocal(toolID string) {
 	if err != nil {
 		return
 	}
-	settingsFile := filepath.Join(cwd, ".claude", "settings.local.json")
+	settingsFile, safe := util.SafeProjectPath(cwd, filepath.Join(".claude", "settings.local.json"))
+	if !safe {
+		return
+	}
 	raw, ok := util.ReadFileSafe(settingsFile)
 	if !ok || util.HasJSONCComments(raw) {
 		return
@@ -441,7 +444,7 @@ func DisallowClaudeMcpToolProjectLocal(toolID string) {
 	}
 	if cfg.Len() == 0 {
 		_ = os.Remove(settingsFile)
-		_ = os.Remove(filepath.Join(cwd, ".claude"))
+		_ = os.Remove(filepath.Dir(settingsFile))
 		return
 	}
 	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))
@@ -483,6 +486,9 @@ func DisallowClaudeMcpTool(toolID string) {
 	if toolID == "context-mode" {
 		wants["mcp__context-mode__.*"] = true
 	}
+	if toolID == "codegraph" {
+		wants["mcp__codegraph__*"] = true // added by codegraph's own installer
+	}
 	kept := make([]any, 0, len(allow))
 	changed := false
 	for _, x := range allow {
@@ -496,6 +502,12 @@ func DisallowClaudeMcpTool(toolID string) {
 		return
 	}
 	pm.Set("allow", kept)
+	if len(kept) == 0 {
+		pm.Delete("allow")
+	}
+	if len(pm.Keys()) == 0 {
+		cfg.Delete("permissions")
+	}
 	_ = util.WriteJSONC(p.Settings, raw, cfg)
 }
 
@@ -553,14 +565,26 @@ func AllowClaudeBashPattern(pattern string) {
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
+		if strings.TrimSpace(raw) != "" {
+			return
+		}
 		cfg = util.NewOrderedMap()
 	}
-	perms := getOrCreateMap(cfg, "permissions")
+	perms, ok := mapChild(cfg, "permissions")
+	if !ok {
+		if _, exists := cfg.Get("permissions"); exists {
+			return
+		}
+		perms = util.NewOrderedMap()
+		cfg.Set("permissions", perms)
+	}
 	var allow []any
 	if v, ok := perms.Get("allow"); ok {
-		if a, ok := v.([]any); ok {
-			allow = a
+		a, ok := v.([]any)
+		if !ok {
+			return
 		}
+		allow = a
 	}
 	for _, x := range allow {
 		if s, ok := x.(string); ok && s == pattern {
@@ -627,7 +651,7 @@ func RemoveClaudeMcp(toolID string) bool {
 			if servers, ok := cfg.Get("mcpServers"); ok {
 				if sm, ok := servers.(*util.OrderedMap); ok {
 					if existing, has := sm.Get(toolID); has {
-						if !claudeMcpEqual(existing, claudeMcpDesired(toolID)) && !ClaudeMcpOwned(toolID, existing) {
+						if !upstreamCodegraphEntry(toolID, existing) && !claudeMcpEqual(existing, claudeMcpDesired(toolID)) && !ClaudeMcpOwned(toolID, existing) {
 							return removed
 						}
 						sm.Delete(toolID)
@@ -946,13 +970,4 @@ func orEmptyObj(v any) any {
 		return map[string]any{}
 	}
 	return v
-}
-
-// bareCodegraphEntry matches the `codegraph serve --mcp` entry upstream's installer writes.
-func bareCodegraphEntry(em *util.OrderedMap) bool {
-	cmd, _ := em.Get("command")
-	args, _ := em.Get("args")
-	list, _ := args.([]any)
-	c, _ := cmd.(string)
-	return filepath.Base(c) == "codegraph" && argsEq(list, []string{"serve", "--mcp"})
 }

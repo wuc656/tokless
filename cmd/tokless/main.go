@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -111,7 +112,30 @@ func isSessionBootArg(args []string) bool {
 var boolFlags = map[string]bool{
 	"clean": true, "dry-run": true, "dryrun": true, "fix": true, "force": true, "fresh": true, "help": true, "no-autostart": true,
 	"offline": true, "uninstall": true, "verbose": true, "version": true, "yes": true, "y": true,
-	"add": true, "no-project": true, "no-self-update": true,
+	"add": true, "no-project": true, "no-self-update": true, "auto": true,
+}
+
+var valueFlags = map[string]bool{"agents": true, "tools": true, "agent": true}
+
+// unknownFlags lists unrecognised flags, so a typo never runs a full init.
+func unknownFlags(p parsedArgs) []string {
+	var unknown []string
+	for name := range p.flags {
+		if !valueFlags[name] {
+			unknown = append(unknown, "--"+name)
+		}
+	}
+	for name := range p.bools {
+		if !boolFlags[name] && name != "h" && name != "v" {
+			dash := "--"
+			if len(name) == 1 {
+				dash = "-"
+			}
+			unknown = append(unknown, dash+name)
+		}
+	}
+	sort.Strings(unknown)
+	return unknown
 }
 
 // parseArgs mirrors the TS parser: --k=v, --k v, --k, -x short bool.
@@ -135,7 +159,7 @@ func parseArgs(argv []string) parsedArgs {
 				p.flags[a[2:]] = argv[i+1]
 				i++
 			} else {
-				if a[2:] == "agents" || a[2:] == "tools" || a[2:] == "agent" {
+				if valueFlags[a[2:]] {
 					p.flags[a[2:]] = ""
 				} else {
 					p.bools[a[2:]] = true
@@ -175,7 +199,9 @@ func helpText() string {
 		"  --no-project        Skip per-repository setup in the current directory (with init)\n" +
 		"  --no-self-update    Run this tokless version without updating it first\n" +
 		"  --uninstall         With disable, also remove tokless-installed binaries/packages\n" +
-		"  --verbose           Show every step\n\n" +
+		"  --verbose           Show every step\n" +
+		"  --help, -h          Show this help\n" +
+		"  --version, -v       Show the tokless version\n\n" +
 		util.C.Gray("Docs: https://github.com/wuc656/tokless")
 }
 
@@ -264,7 +290,7 @@ func proxyHelpText() string {
 		"  If you edit a managed setting, down refuses to overwrite it.\n\n" +
 		"  down --agents <list> leaves shared Headroom running for other agents.\n" +
 		util.C.Bold("Flags:") + "\n" +
-		"  --agents <list>    Limit to: claude,opencode,opencode2,codex,omp,kilo,pi,droid,grok,copilot,cline,cursor,antigravity,kimi,dsh,zcode (default: all; --agent alias)\n" +
+		"  --agents <list>    Limit to: " + strings.Join(commands.ProxyAgentIDs(), ",") + " (default: all; --agent alias)\n" +
 		"  --dry-run          Show what would be wired without changing anything\n" +
 		"  --help             Show this help\n"
 }
@@ -274,6 +300,10 @@ func runProxyCli(argv []string) int {
 	p := parseArgs(argv)
 	if len(p.bad) > 0 {
 		util.L.Err("Invalid boolean value(s): " + strings.Join(p.bad, ", ") + ". Use true or false.")
+		return 2
+	}
+	if unknown := unknownFlags(p); len(unknown) > 0 {
+		util.L.Err("Unknown flag(s): " + strings.Join(unknown, ", ") + ". Run 'tokless proxy --help' for usage.")
 		return 2
 	}
 	if p.bools["verbose"] {
@@ -429,6 +459,8 @@ func run() int {
 			return commands.RunRtkHook()
 		case "codex", "claude", "omp", "zcode":
 			return commands.RunRtkHookCodex()
+		case "kimi":
+			return commands.RunRtkHookKimi()
 		case "dsh":
 			return commands.RunRtkHookDsh()
 		case "copilot":
@@ -536,6 +568,10 @@ func run() int {
 		util.L.Err("Invalid boolean value(s): " + strings.Join(p.bad, ", ") + ". Use true or false.")
 		return 2
 	}
+	if unknown := unknownFlags(p); len(unknown) > 0 {
+		util.L.Err("Unknown flag(s): " + strings.Join(unknown, ", ") + ". Run 'tokless --help' for usage.")
+		return 2
+	}
 	if p.bools["verbose"] {
 		util.SetVerbose(true)
 	}
@@ -565,6 +601,12 @@ func run() int {
 	command := p.cmd
 	if command == "" {
 		command = "init"
+	}
+	if command == "init" {
+		if _, ok := p.flags["agent"]; ok {
+			util.L.Err("--agent is not an init flag; use --agents <list> to limit init to specific agents.")
+			return 2
+		}
 	}
 	opts := commands.InitOptions{
 		Agents:  agentList,

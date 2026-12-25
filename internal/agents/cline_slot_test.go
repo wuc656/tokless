@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -90,8 +91,9 @@ func TestClineDetectReportsUserProviderAsUnconfiguredNotConflict(t *testing.T) {
 // detected as wired, migrated into the namespaced slot, and unwired cleanly.
 func TestClineLegacyManagedProviderIsMigratedAndRemoved(t *testing.T) {
 	clineProxyTestHome(t)
+	t.Setenv("TOKLESS_PROXY_KEY", "tokless")
 	file := clineProvidersFile()
-	seed := `{"providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"` + proxyWireKey() + `","model":"deepseek-v4-flash","baseUrl":"` + ProxyEndpointFor("cline") + `"}}}}`
+	seed := `{"providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"` + proxyWireKey() + `","model":"` + clineProxyModel() + `","baseUrl":"` + ProxyEndpointFor("cline") + `"}}}}`
 	if err := util.WriteFile(file, seed); err != nil {
 		t.Fatal(err)
 	}
@@ -146,14 +148,50 @@ func TestClineLegacyManagedProviderIsMigratedAndRemoved(t *testing.T) {
 	}
 }
 
+func TestClineLegacyDefaultModelStaysManaged(t *testing.T) {
+	for _, tc := range []struct {
+		name, modelEnv string
+	}{
+		{"unset", ""},
+		{"custom", "custom-proxy-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clineProxyTestHome(t)
+			t.Setenv("TOKLESS_PROXY_MODEL", tc.modelEnv)
+			if tc.modelEnv == "" && clineProxyModel() != clineDefaultModel {
+				t.Fatalf("default model = %q, want %q", clineProxyModel(), clineDefaultModel)
+			}
+			file := clineProvidersFile()
+			seed := `{"providers":{"` + clineProviderName + `":{"settings":{"provider":"` + clineProviderType + `","apiKey":"` + proxyWireKey() + `","model":"` + clineDefaultModel + `","baseUrl":"` + ProxyEndpointFor("cline") + `"}}}}`
+			if err := util.WriteFile(file, seed); err != nil {
+				t.Fatal(err)
+			}
+			if !ClineProxyWired() {
+				t.Fatal("legacy default-model entry not reported as wired")
+			}
+			if got := DetectProxy("cline"); got.State != ProxyStateManaged {
+				t.Fatalf("legacy default-model state = %s (%s), want %s", got.State, got.Detail, ProxyStateManaged)
+			}
+			if !RemoveClineProxy() {
+				t.Fatal("remove failed for legacy default-model entry")
+			}
+			raw, _ := util.ReadFileSafe(file)
+			if providers := clineProvidersOf(t, raw); providers.Len() != 0 {
+				t.Fatalf("providers not drained after removal:\n%s", raw)
+			}
+		})
+	}
+}
+
 func TestClineManagedValuesAcceptsBothReservedSlots(t *testing.T) {
+	clineProxyTestHome(t)
 	endpoint := ProxyEndpointFor("cline")
 	for _, name := range []string{clineProviderName, clineLegacyProviderName} {
 		entry := util.NewOrderedMap()
 		settings := util.NewOrderedMap()
 		settings.Set("provider", clineProviderType)
 		settings.Set("apiKey", proxyWireKey())
-		settings.Set("model", "deepseek-v4-flash")
+		settings.Set("model", clineProxyModel())
 		settings.Set("baseUrl", endpoint)
 		entry.Set("settings", settings)
 		if !clineManagedValues(entry) {
@@ -170,6 +208,16 @@ func TestClineManagedValuesAcceptsBothReservedSlots(t *testing.T) {
 	headers.Set(headroomBaseURLHeader, "https://api.user.test")
 	routedSettings.Set("headers", headers)
 	routed.Set("settings", routedSettings)
+	if clineManagedValues(routed) {
+		t.Fatal("routed provider without a registered BYOK route recognized as managed")
+	}
+	route, err := util.NewBYOKRoute("cline:"+clineProviderName, "openai-chat", "https://api.user.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := util.SaveBYOKRoutes([]util.BYOKRoute{route}); err != nil {
+		t.Fatal(err)
+	}
 	if !clineManagedValues(routed) {
 		t.Fatal("routed provider not recognized as managed")
 	}
@@ -292,5 +340,318 @@ func TestClineNeverOverwritesUserProviderSharingEndpoint(t *testing.T) {
 	}
 	if _, ok := after.Get(clineProviderName); ok {
 		t.Fatalf("managed provider left behind:\n%s", raw)
+	}
+}
+
+func TestClineProxyModelEnvChangesConfiguredModel(t *testing.T) {
+	clineProxyTestHome(t)
+	t.Setenv("TOKLESS_PROXY_KEY", "tokless")
+	t.Setenv("TOKLESS_PROXY_MODEL", "custom-proxy-model")
+	file := clineProvidersFile()
+	if changed, _ := ConfigureClineProxy(); !changed {
+		t.Fatal("configure did not wire the namespaced slot")
+	}
+	raw, _ := util.ReadFileSafe(file)
+	providers := clineProvidersOf(t, raw)
+	managed, ok := providers.Get(clineProviderName)
+	if !ok || !clineManagedValues(managed) {
+		t.Fatalf("managed provider missing or not recognized:\n%s", raw)
+	}
+	managedMap, _ := managed.(*util.OrderedMap)
+	settings, _ := managedMap.Get("settings")
+	settingsMap, _ := settings.(*util.OrderedMap)
+	if got, _ := settingsMap.Get("model"); got != "custom-proxy-model" {
+		t.Fatalf("configured model = %v, want TOKLESS_PROXY_MODEL value", got)
+	}
+	if !ClineProxyWired() {
+		t.Fatal("cline proxy not wired with custom proxy model")
+	}
+	if !RemoveClineProxy() {
+		t.Fatal("remove failed for custom-model wiring")
+	}
+}
+
+func TestClineForeignNamespacedEntryNotManagedOrRemoved(t *testing.T) {
+	clineProxyTestHome(t)
+	file := clineProvidersFile()
+	seed := `{"providers":{"` + clineProviderName + `":{"settings":{"provider":"` + clineProviderType + `","apiKey":"sk-foreign-own-key","model":"gpt-4o","baseUrl":"` + ProxyEndpointFor("cline") + `"}}}}`
+	if err := util.WriteFile(file, seed); err != nil {
+		t.Fatal(err)
+	}
+	providers := clineProvidersOf(t, seed)
+	entry, _ := providers.Get(clineProviderName)
+	if clineManagedValues(entry) {
+		t.Fatal("foreign tokless-headroom entry recognized as managed")
+	}
+	if ClineProxyWired() {
+		t.Fatal("foreign tokless-headroom entry reported as wired")
+	}
+	if got := DetectProxy("cline"); got.State == ProxyStateManaged {
+		t.Fatalf("foreign entry reported %s (%s)", got.State, got.Detail)
+	}
+	if RemoveClineProxy() {
+		t.Fatal("remove deleted a foreign entry without ownership state")
+	}
+	if raw, _ := util.ReadFileSafe(file); raw != seed {
+		t.Fatalf("foreign entry changed by remove:\n%s", raw)
+	}
+}
+
+// A genuinely tokless-owned entry (exact desired values) is still detected
+// and removed even when the ownership state file is absent.
+func TestClineOwnedEntryDetectedAndRemovedWithoutState(t *testing.T) {
+	clineProxyTestHome(t)
+	file := clineProvidersFile()
+	seed := `{"lastUsedProvider":"` + clineProviderName + `","providers":{"` + clineProviderName + `":` + util.StringifyJSON(clineDesiredProvider()) + `}}`
+	if err := util.WriteFile(file, seed); err != nil {
+		t.Fatal(err)
+	}
+	if util.Exists(clineProviderStateFile()) {
+		t.Fatal("test must start without an ownership state file")
+	}
+	if !ClineProxyWired() {
+		t.Fatal("owned entry not reported as wired")
+	}
+	if got := DetectProxy("cline"); got.State != ProxyStateManaged {
+		t.Fatalf("owned entry state = %s (%s), want %s", got.State, got.Detail, ProxyStateManaged)
+	}
+	if !RemoveClineProxy() {
+		t.Fatal("remove failed for owned entry without ownership state")
+	}
+	raw, _ := util.ReadFileSafe(file)
+	if _, ok := clineProvidersOf(t, raw).Get(clineProviderName); ok {
+		t.Fatalf("owned entry left behind after removal:\n%s", raw)
+	}
+}
+
+// An entry carrying the headroom header but with a model/apiKey that do not
+// match the desired values — and no registered BYOK route backing the header
+// upstream — is not managed, wired, or removable.
+func TestClineHeaderEntryWithMismatchedModelKeyNotManaged(t *testing.T) {
+	clineProxyTestHome(t)
+	file := clineProvidersFile()
+	mk := func(apiKey, model string) string {
+		return `{"providers":{"` + clineProviderName + `":{"settings":{"provider":"` + clineProviderType + `","apiKey":"` + apiKey + `","model":"` + model + `","baseUrl":"` + ProxyEndpointFor("cline") + `","headers":{"` + headroomBaseURLHeader + `":"https://api.user.test"}}}}}`
+	}
+	for _, seed := range []string{
+		mk("sk-foreign-own-key", "gpt-4o"),
+		// Even with the desired model/apiKey, a header whose upstream has no
+		// registered BYOK route is not the desired entry (which has no header).
+		mk(proxyWireKey(), clineProxyModel()),
+	} {
+		if err := util.WriteFile(file, seed); err != nil {
+			t.Fatal(err)
+		}
+		providers := clineProvidersOf(t, seed)
+		entry, _ := providers.Get(clineProviderName)
+		if clineManagedValues(entry) {
+			t.Fatalf("header entry with unproven upstream recognized as managed:\n%s", seed)
+		}
+		if ClineProxyWired() {
+			t.Fatalf("header entry reported as wired:\n%s", seed)
+		}
+		if RemoveClineProxy() {
+			t.Fatalf("remove deleted a header entry without ownership state:\n%s", seed)
+		}
+		if raw, _ := util.ReadFileSafe(file); raw != seed {
+			t.Fatalf("header entry changed by remove:\n%s", raw)
+		}
+	}
+}
+
+func clineEntrySettings(t *testing.T, name string) (entry, settings *util.OrderedMap) {
+	t.Helper()
+	raw, _ := util.ReadFileSafe(clineProvidersFile())
+	v, _ := clineProvidersOf(t, raw).Get(name)
+	entry, _ = v.(*util.OrderedMap)
+	settings, ok := clineSettingsOf(v)
+	if !ok {
+		t.Fatalf("no %s entry:\n%s", name, raw)
+	}
+	return entry, settings
+}
+
+// Issue #133: disable must work without the env values used at wiring time.
+func TestClineRemovesEntryWithoutOriginalEnv(t *testing.T) {
+	clineProxyTestHome(t)
+	t.Setenv("TOKLESS_PROXY_MODEL", "custom-model")
+	t.Setenv("TOKLESS_PROXY_KEY", "custom-key")
+	seed := `{"version":1,"lastUsedProvider":"openai-compatible","providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"user-key","model":"user-model","baseUrl":"https://api.user.test/v1"}}}}`
+	if err := util.WriteFile(clineProvidersFile(), seed); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureClineProxy(); !changed {
+		t.Fatal("configure failed")
+	}
+	if _, settings := clineEntrySettings(t, clineProviderName); settingsValue(settings, "apiKey") != "custom-key" || settingsValue(settings, "model") != "custom-model" {
+		t.Fatalf("explicit env values not used: %s", util.StringifyJSON(settings))
+	}
+	t.Setenv("TOKLESS_PROXY_MODEL", "")
+	t.Setenv("TOKLESS_PROXY_KEY", "")
+	if got := DetectProxy("cline"); !ClineProxyWired() || got.State != ProxyStateManaged {
+		t.Fatalf("not recognized without env: %s", got.State)
+	}
+	if changed, _ := ConfigureClineProxy(); changed {
+		t.Fatal("second configure should be a no-op")
+	}
+	if !RemoveClineProxy() {
+		t.Fatal("remove failed without the original env values")
+	}
+	raw, _ := util.ReadFileSafe(clineProvidersFile())
+	got, _ := util.ParseJsonc(raw)
+	want, _ := util.ParseJsonc(seed)
+	if !jsonValueEqual(got, want) {
+		t.Fatalf("config not restored:\n%s", raw)
+	}
+}
+
+// Cline rejects and overwrites providers.json when version or updatedAt is
+// missing, and only uses an entry whose settings.provider matches its name.
+func TestClineEntryHasShapeClineAccepts(t *testing.T) {
+	oldEntry := `{"settings":{"provider":"openai-compatible","apiKey":"tokless","model":"` + clineDefaultModel + `","baseUrl":"` + ProxyEndpointFor("cline") + `"}}`
+	user := `"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"user-key","model":"user-model","baseUrl":"https://api.user.test/v1"}}`
+	for _, tc := range []struct {
+		name, seed, state, key string
+	}{
+		{"no file", "", "", "custom-key"},
+		{"user provider", `{"version":1,"lastUsedProvider":"openai-compatible","providers":{` + user + `}}`, "", "user-key"},
+		{"entry from older version", `{"version":1,"lastUsedProvider":"tokless-headroom","providers":{` + user + `,"tokless-headroom":` + oldEntry + `}}`, `{"provider":null,"lastUsedProvider":"openai-compatible"}`, "user-key"},
+		{"older entry with custom model", `{"version":1,"lastUsedProvider":"tokless-headroom","providers":{` + user + `,"tokless-headroom":` + strings.Replace(oldEntry, clineDefaultModel, "custom-model", 1) + `}}`, `{"provider":null,"lastUsedProvider":"openai-compatible"}`, "user-key"},
+		{"older entry without state", `{"version":1,"lastUsedProvider":"tokless-headroom","providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","model":"user-model"}},"tokless-headroom":` + oldEntry + `}}`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clineProxyTestHome(t)
+			if tc.key == "custom-key" {
+				t.Setenv("TOKLESS_PROXY_KEY", tc.key)
+			}
+			for file, content := range map[string]string{clineProvidersFile(): tc.seed, clineProviderStateFile(): tc.state} {
+				if content != "" {
+					if err := util.WriteFile(file, content); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if changed, _ := ConfigureClineProxy(); !changed {
+				t.Fatal("configure failed")
+			}
+			entry, settings := clineEntrySettings(t, clineProviderName)
+			updatedAt, _ := entry.Get("updatedAt")
+			if s, _ := updatedAt.(string); s == "" || settingsValue(settings, "provider") != clineProviderName || (tc.key != "" && settingsValue(settings, "apiKey") != tc.key) {
+				t.Fatalf("unusable entry: %s", util.StringifyJSON(entry))
+			}
+			if got := DetectProxy("cline"); got.State != ProxyStateManaged {
+				t.Fatalf("state = %s", got.State)
+			}
+			raw, _ := util.ReadFileSafe(clineProvidersFile())
+			cfg, _ := util.ParseJsonc(raw)
+			if _, ok := cfg.Get("version"); !ok {
+				t.Fatalf("version missing:\n%s", raw)
+			}
+			if changed, _ := ConfigureClineProxy(); changed {
+				t.Fatal("second configure should be a no-op")
+			}
+			if !RemoveClineProxy() || ClineProxyWired() {
+				t.Fatal("remove failed")
+			}
+			if _, ok := util.ReadBYOKRoute("cline:" + clineProviderName); ok {
+				t.Fatal("BYOK route left behind")
+			}
+		})
+	}
+}
+
+func TestClineRoutesUserProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, model   string
+		wired               bool
+		upstream, pathValue any
+	}{
+		{"v1 base", `"baseUrl":"https://api.user.test/api/v1"`, "", true, "https://api.user.test/api", nil},
+		{"no base", `"timeout":1`, "", true, "https://api.openai.com", nil},
+		{"loopback http", `"baseUrl":"http://127.0.0.1:1234/v1"`, "", true, "http://127.0.0.1:1234", nil},
+		{"base without v1", `"baseUrl":"https://api.user.test/v1beta/openai"`, "", true, "https://api.user.test/v1beta/openai", "/chat/completions"},
+		{"model override", `"baseUrl":"https://api.user.test/v1"`, "custom-model", true, "https://api.user.test", nil},
+		{"already proxied", `"baseUrl":"` + ProxyEndpointFor("cline") + `"`, "", true, nil, nil},
+		{"lan http", `"baseUrl":"http://192.168.1.5:8000/v1"`, "", false, nil, nil},
+		{"odd https port", `"baseUrl":"https://api.user.test:9443/v1"`, "", false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clineProxyTestHome(t)
+			t.Setenv("TOKLESS_PROXY_MODEL", tc.model)
+			seed := `{"version":1,"lastUsedProvider":"openai-compatible","providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"user-key","model":"user-model",` + tc.base + `}}}}`
+			if err := util.WriteFile(clineProvidersFile(), seed); err != nil {
+				t.Fatal(err)
+			}
+			if changed, _ := ConfigureClineProxy(); changed != tc.wired || ClineProxyWired() != tc.wired {
+				t.Fatalf("changed=%v wired=%v, want %v", changed, ClineProxyWired(), tc.wired)
+			}
+			if !tc.wired {
+				if raw, _ := util.ReadFileSafe(clineProvidersFile()); raw != seed || util.Exists(clineProviderStateFile()) {
+					t.Fatalf("unroutable provider changed:\n%s", raw)
+				}
+				return
+			}
+			_, settings := clineEntrySettings(t, clineProviderName)
+			headers, _ := settingsValue(settings, "headers").(*util.OrderedMap)
+			if headers == nil {
+				headers = util.NewOrderedMap()
+			}
+			model := "user-model"
+			if tc.model != "" {
+				model = tc.model
+			}
+			if settingsValue(headers, headroomBaseURLHeader) != tc.upstream || settingsValue(headers, "x-headroom-original-path") != tc.pathValue ||
+				settingsValue(settings, "apiKey") != "user-key" || settingsValue(settings, "model") != model {
+				t.Fatalf("wrong route: %s", util.StringifyJSON(settings))
+			}
+			raw, _ := util.ReadFileSafe(clineProvidersFile())
+			if err := util.WriteFile(clineProvidersFile(), strings.ReplaceAll(raw, model, "changed-in-cline")); err != nil {
+				t.Fatal(err)
+			}
+			if !RemoveClineProxy() || ClineProxyWired() {
+				t.Fatal("remove failed after the model changed inside Cline")
+			}
+		})
+	}
+}
+
+// Without a user provider or key our entry could only fail, so Cline is left alone.
+func TestClineWithoutProviderIsNotWired(t *testing.T) {
+	clineProxyTestHome(t)
+	if changed, _ := ConfigureClineProxy(); changed || ClineProxyWired() || util.Exists(clineProvidersFile()) || util.Exists(clineProviderStateFile()) {
+		t.Fatal("placeholder provider was wired")
+	}
+	old := `{"lastUsedProvider":"tokless-headroom","providers":{"tokless-headroom":{"settings":{"provider":"openai-compatible","apiKey":"tokless","model":"` + clineDefaultModel + `","baseUrl":"` + ProxyEndpointFor("cline") + `"}}}}`
+	if err := util.WriteFile(clineProvidersFile(), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(clineProviderStateFile(), `{"provider":null,"lastUsedProvider":null}`); err != nil {
+		t.Fatal(err)
+	}
+	ConfigureClineProxy()
+	if raw, _ := util.ReadFileSafe(clineProvidersFile()); strings.Contains(raw, clineProviderName) {
+		t.Fatalf("broken entry from an older version left behind:\n%s", raw)
+	}
+}
+
+func TestClineRemoveKeepsProviderSelectedAfterWiring(t *testing.T) {
+	clineProxyTestHome(t)
+	if err := util.WriteFile(clineProvidersFile(), `{"version":1,"lastUsedProvider":"openai-compatible","providers":{"anthropic":{},"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"k","model":"m"}}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureClineProxy(); !changed {
+		t.Fatal("configure failed")
+	}
+	raw, _ := util.ReadFileSafe(clineProvidersFile())
+	if err := util.WriteFile(clineProvidersFile(), strings.Replace(raw, `"lastUsedProvider": "`+clineProviderName+`"`, `"lastUsedProvider": "anthropic"`, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveClineProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ = util.ReadFileSafe(clineProvidersFile())
+	cfg, _ := util.ParseJsonc(raw)
+	if got, _ := cfg.Get("lastUsedProvider"); got != "anthropic" {
+		t.Fatalf("active provider = %v, want anthropic", got)
 	}
 }

@@ -1,10 +1,12 @@
 package agents
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
@@ -341,6 +343,14 @@ func piIsPinned(src string) bool {
 	return id != "" && src != id
 }
 
+var piPackageTimeout = 15 * time.Minute
+
+func piRun(args ...string) util.ExecResult {
+	ctx, cancel := context.WithTimeout(context.Background(), piPackageTimeout)
+	defer cancel()
+	return util.Run("pi", args, util.RunOptions{Capture: true, Ctx: ctx})
+}
+
 var piPackageWarnOnce sync.Once
 
 func warnPiPackage() {
@@ -368,9 +378,9 @@ func piUnpinIfNeeded(source string) bool {
 		}
 		return piPackagesAdd(source)
 	}
-	_ = util.Run("pi", []string{"remove", exact}, util.RunOptions{Capture: true})
+	_ = piRun("remove", exact)
 	warnPiPackage()
-	r := util.Run("pi", []string{"install", source}, util.RunOptions{Capture: true})
+	r := piRun("install", source)
 	if r.Code != 0 {
 		util.L.Debug("pi reinstall unpinned " + source + " failed: " + clipStr(r.Stderr))
 		return false
@@ -410,7 +420,7 @@ func PiInstallSource(source string) bool {
 	}
 	warnPiPackage()
 	util.L.Sub("installing " + source)
-	r := util.Run("pi", []string{"install", source}, util.RunOptions{Capture: true})
+	r := piRun("install", source)
 	if r.Code != 0 {
 		util.L.Debug("pi install " + source + " failed: " + clipStr(r.Stderr))
 		return false
@@ -442,7 +452,7 @@ func PiRemoveSource(source string) bool {
 	if os.Getenv("TOKLESS_TEST") == "1" || util.Which("pi") == "" {
 		return piPackagesRemove(source) && !PiSourceHas(source)
 	}
-	r := util.Run("pi", []string{"remove", exact}, util.RunOptions{Capture: true})
+	r := piRun("remove", exact)
 	if r.Code != 0 {
 		util.L.Debug("pi remove " + exact + " failed: " + clipStr(r.Stderr))
 		return piPackagesRemove(source) && !PiSourceHas(source)
@@ -469,7 +479,7 @@ func PiUpdatePackages() {
 		}
 		_ = piUnpinIfNeeded(src)
 		util.L.Sub("pi update " + src)
-		r := util.Run("pi", []string{"update", src}, util.RunOptions{Capture: true})
+		r := piRun("update", src)
 		if r.Code != 0 {
 			util.L.Debug("pi update " + src + " failed: " + clipStr(r.Stderr))
 		}

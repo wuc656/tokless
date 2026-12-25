@@ -313,6 +313,7 @@ func runDoctorCommandTimeout(d time.Duration, binary string, args ...string) (st
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.WaitDelay = time.Second
 	util.PrepareSysProcAttr(cmd, true)
 	out, err := util.CappedOutput(cmd)
 	return strings.TrimSpace(string(out)), err
@@ -329,69 +330,56 @@ func toolStatsBinary(tool string) string {
 }
 
 func doctorToolStats(projectDir string, isProject bool) map[string][]string {
-	stats := make(map[string][]string)
-	var mu sync.Mutex
+	tools := []string{"headroom", "projectmem", "rtk", "codegraph", "context-mode"}
+	results := make([][]string, len(tools))
 	var wg sync.WaitGroup
-	for _, tool := range []string{"headroom", "rtk", "codegraph", "context-mode"} {
-		tool := tool
-		if tool == "codegraph" && !isProject {
-			continue
-		}
+	for i, tool := range tools {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var rows []string
-			switch tool {
-			case "context-mode":
-				if toolStatsBinary(tool) != "" {
-					rows = contextModeStats(util.Home())
-				}
-			case "headroom":
-				if toolStatsBinary(tool) != "" {
-					rows = headroomStatsSummary()
-				}
-			default:
-				bin := toolStatsBinary(tool)
-				if bin == "" {
-					return
-				}
-				args := []string{"gain"}
-				if tool == "codegraph" {
-					args = []string{"status", "--json", projectDir}
-				}
-				var out string
-				var err error
-				if tool == "codegraph" {
-					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-					cmdBin, cmdArgs := bin, args
-					if util.IsWin && (strings.HasSuffix(strings.ToLower(bin), ".cmd") || strings.HasSuffix(strings.ToLower(bin), ".bat")) {
-						cmdBin = "cmd"
-						cmdArgs = append([]string{"/c", bin}, args...)
-					}
-					res := util.Run(cmdBin, cmdArgs, util.RunOptions{Capture: true, Ctx: ctx})
-					cancel()
-					out = strings.TrimSpace(res.Stdout)
-					if res.Code != 0 {
-						err = fmt.Errorf("exit %d", res.Code)
-					}
-				} else {
-					out, err = runDoctorCommand(bin, args...)
-				}
-				if err != nil {
-					rows = []string{statusInfo("unavailable")}
-				} else {
-					rows = labelledStats(tool, out)
-				}
-			}
-			if rows != nil {
-				mu.Lock()
-				stats[tool] = rows
-				mu.Unlock()
-			}
+			results[i] = doctorOneToolStats(tool, projectDir, isProject)
 		}()
 	}
 	wg.Wait()
+	stats := make(map[string][]string)
+	for i, tool := range tools {
+		if results[i] != nil {
+			stats[tool] = results[i]
+		}
+	}
 	return stats
+}
+
+func doctorOneToolStats(tool, projectDir string, isProject bool) []string {
+	if tool == "context-mode" {
+		if toolStatsBinary(tool) != "" {
+			return contextModeStats(util.Home())
+		}
+		return nil
+	}
+	bin := toolStatsBinary(tool)
+	if bin == "" {
+		return nil
+	}
+	var args []string
+	switch tool {
+	case "headroom":
+		return headroomStatsSummary()
+	case "projectmem":
+		args = []string{"stats", "--format", "json"}
+	case "rtk":
+		args = []string{"gain"}
+	case "codegraph":
+		if !isProject {
+			return nil
+		}
+		args = []string{"status", "--json", projectDir}
+	}
+	out, err := runDoctorCommand(bin, args...)
+	if err != nil {
+		return []string{statusInfo("unavailable")}
+	}
+	return labelledStats(tool, out)
 }
 
 func contextModeStats(home string) []string {

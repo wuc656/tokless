@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -486,24 +487,32 @@ func resolveRtkBinAndVersion(requireHealthy bool) (string, *string) {
 	return "", nil
 }
 
+// versionDirsDesc returns directory names newest version first.
+func versionDirsDesc(entries []os.DirEntry) []string {
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int { return SemverCompare(&b, &a) })
+	return names
+}
+
 // nodeBinCandidates returns well-known node bin dirs across version managers.
 func nodeBinCandidates() []string {
 	h := Home()
 	var dirs []string
 	nvmNode := filepath.Join(h, ".nvm", "versions", "node")
 	if entries, err := os.ReadDir(nvmNode); err == nil {
-		for i := len(entries) - 1; i >= 0; i-- {
-			if entries[i].IsDir() {
-				dirs = append(dirs, filepath.Join(nvmNode, entries[i].Name(), "bin"))
-			}
+		for _, name := range versionDirsDesc(entries) {
+			dirs = append(dirs, filepath.Join(nvmNode, name, "bin"))
 		}
 	}
 	fnmDir := filepath.Join(h, ".fnm", "node-versions")
 	if entries, err := os.ReadDir(fnmDir); err == nil {
-		for i := len(entries) - 1; i >= 0; i-- {
-			if entries[i].IsDir() {
-				dirs = append(dirs, filepath.Join(fnmDir, entries[i].Name(), "installation", "bin"))
-			}
+		for _, name := range versionDirsDesc(entries) {
+			dirs = append(dirs, filepath.Join(fnmDir, name, "installation", "bin"))
 		}
 	}
 	if d := os.Getenv("FNM_MULTISHELL_PATH"); d != "" {
@@ -513,10 +522,8 @@ func nodeBinCandidates() []string {
 	dirs = append(dirs, filepath.Join(h, ".asdf", "shims"))
 	nDir := filepath.Join(h, ".n", "versions", "node")
 	if entries, err := os.ReadDir(nDir); err == nil {
-		for i := len(entries) - 1; i >= 0; i-- {
-			if entries[i].IsDir() {
-				dirs = append(dirs, filepath.Join(nDir, entries[i].Name(), "bin"))
-			}
+		for _, name := range versionDirsDesc(entries) {
+			dirs = append(dirs, filepath.Join(nDir, name, "bin"))
 		}
 	}
 	dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")

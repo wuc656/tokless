@@ -21,6 +21,8 @@ type RoutingCoordinator struct {
 	cancel   context.CancelFunc
 	closeMu  sync.Mutex
 	closed   bool
+	// renewedAt is the wall time of the last renewal.
+	renewedAt time.Time
 }
 
 func NewRoutingCoordinator(ttl time.Duration) (*RoutingCoordinator, error) {
@@ -46,7 +48,7 @@ func NewRoutingCoordinator(ttl time.Duration) (*RoutingCoordinator, error) {
 	if err != nil {
 		return nil, err
 	}
-	coordinator := &RoutingCoordinator{nonce: nonce, owner: owner, leaseTTL: ttl, leases: make(map[string]RoutingLease)}
+	coordinator := &RoutingCoordinator{nonce: nonce, owner: owner, leaseTTL: ttl, leases: make(map[string]RoutingLease), renewedAt: time.Now().Round(0)}
 	if err := claimRoutingCoordinator(nonce, owner, ttl); err != nil {
 		return nil, err
 	}
@@ -81,7 +83,8 @@ func (coordinator *RoutingCoordinator) Close() error {
 }
 
 func (coordinator *RoutingCoordinator) heartbeat() {
-	interval := coordinator.leaseTTL / 3
+	// Tickers stop while the machine sleeps, so check the wall clock often.
+	interval := coordinator.leaseTTL / 30
 	if interval < time.Millisecond {
 		interval = time.Millisecond
 	}
@@ -94,6 +97,12 @@ func (coordinator *RoutingCoordinator) heartbeat() {
 			if !coordinator.active.Load() {
 				coordinator.closeMu.Unlock()
 				return
+			}
+			now := time.Now().Round(0)
+			// A negative age means the clock was set back.
+			if age := now.Sub(coordinator.renewedAt); age >= 0 && age < coordinator.leaseTTL/3 {
+				coordinator.closeMu.Unlock()
+				continue
 			}
 			coordinator.mu.RLock()
 			leases := make([]RoutingLease, 0, len(coordinator.leases))
@@ -110,6 +119,7 @@ func (coordinator *RoutingCoordinator) heartbeat() {
 				}
 				continue
 			}
+			coordinator.renewedAt = now
 			coordinator.mu.Lock()
 			for _, lease := range renewed {
 				coordinator.leases[lease.LaneID] = lease
@@ -172,8 +182,43 @@ func (coordinator *RoutingCoordinator) Publish(state RoutingState) error {
 			delete(coordinator.leases, laneID)
 		}
 	}
-	coordinator.mu.Unlock()
 	coordinator.snapshot.Store(snapshot)
+	coordinator.mu.Unlock()
+	return nil
+}
+
+// Replace switches to committed in one step: the current lanes keep serving
+// until every new lane holds a lease.
+func (coordinator *RoutingCoordinator) Replace(preparing, committed RoutingState) error {
+	coordinator.closeMu.Lock()
+	defer coordinator.closeMu.Unlock()
+	if !coordinator.active.Load() {
+		return fmt.Errorf("coordinator is fenced")
+	}
+	snapshot, err := NewRoutingSnapshot(committed)
+	if err != nil {
+		return err
+	}
+	for _, state := range []RoutingState{preparing, committed} {
+		if state.CoordinatorNonce != coordinator.nonce {
+			return fmt.Errorf("routing state coordinator mismatch")
+		}
+		if err := publishRoutingState(state, coordinator.nonce, coordinator.owner); err != nil {
+			return fmt.Errorf("publish %s state: %w", state.State, err)
+		}
+	}
+	created, err := createRoutingLeases(committed, committed.Lanes, coordinator.leaseTTL, coordinator.nonce, coordinator.owner)
+	if err != nil {
+		return fmt.Errorf("acquire lanes: %w", err)
+	}
+	leases := make(map[string]RoutingLease, len(created))
+	for _, lease := range created {
+		leases[lease.LaneID] = lease
+	}
+	coordinator.mu.Lock()
+	coordinator.leases = leases
+	coordinator.snapshot.Store(snapshot)
+	coordinator.mu.Unlock()
 	return nil
 }
 
@@ -186,6 +231,12 @@ func (coordinator *RoutingCoordinator) Current() (RoutingSnapshot, bool) {
 }
 
 func (coordinator *RoutingCoordinator) Authorize(selection RouteSelection) (context.Context, error) {
+	coordinator.mu.RLock()
+	defer coordinator.mu.RUnlock()
+	return coordinator.authorizeLocked(selection)
+}
+
+func (coordinator *RoutingCoordinator) authorizeLocked(selection RouteSelection) (context.Context, error) {
 	if !coordinator.active.Load() {
 		return nil, fmt.Errorf("coordinator is fenced")
 	}
@@ -193,9 +244,7 @@ func (coordinator *RoutingCoordinator) Authorize(selection RouteSelection) (cont
 	if !ok || selection.Generation != snapshot.Generation() {
 		return nil, fmt.Errorf("routing lease is stale")
 	}
-	coordinator.mu.RLock()
 	lease, owned := coordinator.leases[selection.LaneID]
-	coordinator.mu.RUnlock()
 	if !owned || lease.CoordinatorNonce != coordinator.nonce || lease.Generation != selection.Generation ||
 		lease.Listener != selection.Listener || lease.LaneInstanceNonce != selection.LaneInstanceNonce ||
 		lease.LeaseNonce != selection.LeaseNonce || !leaseLive(lease, time.Now()) || !leaseMatchesState(lease, snapshot.state) {
@@ -213,24 +262,22 @@ func (coordinator *RoutingCoordinator) AuthorizeRequest(request RouteRequest) (c
 }
 
 func (coordinator *RoutingCoordinator) ResolveAndAuthorize(request RouteRequest) (RouteSelection, context.Context, error) {
+	// One lock for both reads: the snapshot and its leases change together.
+	coordinator.mu.RLock()
+	defer coordinator.mu.RUnlock()
 	snapshot, ok := coordinator.Current()
 	if !ok {
 		return RouteSelection{}, nil, fmt.Errorf("routing snapshot unavailable")
 	}
 	selection, err := snapshot.ResolveRequest(request, func(selection RouteSelection) bool {
-		coordinator.mu.RLock()
 		lease, owned := coordinator.leases[selection.LaneID]
-		coordinator.mu.RUnlock()
 		return owned && lease.CoordinatorNonce == coordinator.nonce && lease.Generation == selection.Generation && lease.Listener == selection.Listener && leaseLive(lease, time.Now())
 	})
 	if err != nil {
 		return RouteSelection{}, nil, err
 	}
-	coordinator.mu.RLock()
-	lease := coordinator.leases[selection.LaneID]
-	coordinator.mu.RUnlock()
-	selection.LeaseNonce = lease.LeaseNonce
-	ctx, err := coordinator.Authorize(selection)
+	selection.LeaseNonce = coordinator.leases[selection.LaneID].LeaseNonce
+	ctx, err := coordinator.authorizeLocked(selection)
 	return selection, ctx, err
 }
 

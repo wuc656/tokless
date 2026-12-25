@@ -458,7 +458,9 @@ func cleanupCodexContextModeHooks() {
 	if cwd, err := os.Getwd(); err == nil {
 		projectCodex := filepath.Join(cwd, ".codex")
 		if projectCodex != cx.Dir {
-			cleanupCodexContextModeHooksInDir(projectCodex)
+			if hooksPath, ok := util.SafeProjectPath(cwd, filepath.Join(".codex", "hooks.json")); ok {
+				cleanupCodexContextModeHooksFile(hooksPath)
+			}
 		}
 	}
 }
@@ -472,7 +474,10 @@ func cleanupWorkspaceCodexContextModeMcp(activeCodexDir string, allowLegacyDirec
 	if projectCodex == activeCodexDir {
 		return
 	}
-	configPath := filepath.Join(projectCodex, "config.toml")
+	configPath, ok := util.SafeProjectPath(cwd, filepath.Join(".codex", "config.toml"))
+	if !ok {
+		return
+	}
 	raw, ok := util.ReadFileSafe(configPath)
 	if !ok {
 		return
@@ -497,10 +502,10 @@ var codexContextModeHookEvents = []string{
 }
 
 func cleanupCodexContextModeHooksInDir(dir string) {
-	hooksPath := filepath.Join(dir, "hooks.json")
-	if !util.Exists(hooksPath) {
-		return
-	}
+	cleanupCodexContextModeHooksFile(filepath.Join(dir, "hooks.json"))
+}
+
+func cleanupCodexContextModeHooksFile(hooksPath string) {
 	raw, ok := util.ReadFileSafe(hooksPath)
 	if !ok {
 		return

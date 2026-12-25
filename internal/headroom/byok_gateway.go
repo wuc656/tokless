@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -28,6 +27,9 @@ import (
 
 const byokRouteHeader = "X-Tokless-Route"
 
+// byokLaneAuthHeader carries the route token from the gateway to its lane.
+const byokLaneAuthHeader = "X-Tokless-Lane-Auth"
+
 type BYOKRoute = util.BYOKRoute
 
 type byokGatewayOwnership struct {
@@ -35,6 +37,7 @@ type byokGatewayOwnership struct {
 	Executable string   `json:"executable"`
 	Args       []string `json:"args"`
 	Start      string   `json:"start_fingerprint"`
+	Version    string   `json:"version,omitempty"`
 }
 
 type byokRouteTable struct {
@@ -75,25 +78,12 @@ func (p *reverseProxyBufferPool) Put(b []byte) {
 
 var byokBufferPool = newReverseProxyBufferPool()
 
-var (
-	byokSharedTransportMu   sync.Mutex
-	byokSharedTransport     http.RoundTripper
-	defaultBYOKTransportPtr = reflect.ValueOf(byokTransportFactory).Pointer()
-)
+// Reasoning models can take minutes to answer a non-streaming request.
+const llmResponseHeaderTimeout = 10 * time.Minute
 
-func getBYOKTransport() http.RoundTripper {
-	if reflect.ValueOf(byokTransportFactory).Pointer() != defaultBYOKTransportPtr {
-		return byokTransportFactory()
-	}
-	byokSharedTransportMu.Lock()
-	defer byokSharedTransportMu.Unlock()
-	if byokSharedTransport == nil {
-		byokSharedTransport = byokTransportFactory()
-	}
-	return byokSharedTransport
-}
+var byokTransportFactory = newByokTransport
 
-var byokTransportFactory = func() http.RoundTripper {
+func newByokTransport() http.RoundTripper {
 	return &http.Transport{
 		DialContext:           safeDialContext,
 		Proxy:                 nil,
@@ -101,7 +91,7 @@ var byokTransportFactory = func() http.RoundTripper {
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: llmResponseHeaderTimeout,
 	}
 }
 
@@ -141,7 +131,9 @@ func byokGatewayOwned() (byokGatewayOwnership, bool) {
 		return byokGatewayOwnership{}, false
 	}
 	identity, err := proxyIdentity(record.PID)
-	if err != nil || identity.Start != record.Start || !identity.matches(record.Executable, record.Args) {
+	matched := err == nil && identity.Start == record.Start &&
+		(identity.matches(record.Executable, record.Args) || (util.IsWin && identity.matches(record.Executable+".old", record.Args)))
+	if !matched {
 		return byokGatewayOwnership{}, false
 	}
 	return record, true
@@ -150,7 +142,7 @@ func byokGatewayOwned() (byokGatewayOwnership, bool) {
 // persistByokGatewayOwnership records the running gateway process itself so
 // ownership holds whether spawned by the CLI or supervised by a service manager.
 func persistByokGatewayOwnership(identity processIdentityInfo) error {
-	record := byokGatewayOwnership{PID: os.Getpid(), Executable: identity.Executable, Args: identity.Args, Start: identity.Start}
+	record := byokGatewayOwnership{PID: os.Getpid(), Executable: identity.Executable, Args: identity.Args, Start: identity.Start, Version: util.ToklessVersion()}
 	b, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -258,14 +250,12 @@ func LoadBYOKRoutes() error {
 }
 
 // BYOKRoutesConfigured reports whether a valid route registry has entries.
+// It rereads the file, since wiring adds routes after init's first start.
 func BYOKRoutesConfigured() bool {
-	tbl := activeBYOKRoutes.Load()
-	if tbl == nil {
-		if err := LoadBYOKRoutes(); err != nil {
-			return false
-		}
-		tbl = activeBYOKRoutes.Load()
+	if err := LoadBYOKRoutes(); err != nil {
+		return false
 	}
+	tbl := activeBYOKRoutes.Load()
 	return tbl != nil && len(tbl.items) > 0
 }
 
@@ -301,10 +291,6 @@ func reclaimStaleBYOKOwner() {
 	if record.PID == os.Getpid() {
 		return
 	}
-	proc, err := os.FindProcess(record.PID)
-	if err != nil {
-		return
-	}
 	identity, err := proxyIdentity(record.PID)
 	if err != nil || !sameExecutablePath(identity.Executable, record.Executable) || !equalStrings(record.Args, identity.Args) || identity.Start != record.Start {
 		return
@@ -314,30 +300,37 @@ func reclaimStaleBYOKOwner() {
 	if !shouldReclaimBYOKOwner(true, live, listenerOwnership == inspectedOwned || listenerOwnership == inspectionUnavailable) {
 		return
 	}
-	if err := stopByokGatewaySupervisor(); err != nil {
-		util.L.Warn("stop BYOK gateway supervisor: " + err.Error())
-	}
-	_ = proxyKill(proc)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if proxyGone(proc) && !byokGatewayLive() {
-			_ = os.Remove(byokGatewayPIDPath())
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	_ = stopOwnedBYOKGateway(record)
 }
 
 func shouldReclaimBYOKOwner(fingerprintMatched, healthy, ownsListener bool) bool {
 	return fingerprintMatched && !healthy && ownsListener
 }
 
-func byokGatewayOwnerLive() bool {
+func byokGatewayOwnerLive() (byokGatewayOwnership, bool) {
 	record, owned := byokGatewayOwned()
 	if !owned || !byokGatewayLive() {
-		return false
+		return record, false
 	}
-	return byokGatewayListenerOwned(record.PID) != inspectedNotOwned
+	return record, byokGatewayListenerOwned(record.PID) != inspectedNotOwned
+}
+
+// outdated is false for a newer gateway, so a process left over from before an update never replaces it.
+func (r byokGatewayOwnership) outdated() bool {
+	return !util.SemverGte(r.Version, util.ToklessVersion())
+}
+
+// RestartOutdatedBYOKGateway moves a running gateway onto this tokless version.
+func RestartOutdatedBYOKGateway() error {
+	release, err := acquireProxyStartLock(proxyNow)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if record, live := byokGatewayOwnerLive(); !live || !record.outdated() || !BYOKRoutesConfigured() {
+		return nil
+	}
+	return StartBYOKGateway()
 }
 
 const (
@@ -395,8 +388,13 @@ func StartBYOKGateway() error {
 	if localRunning {
 		return nil
 	}
-	if byokGatewayOwnerLive() {
-		return nil
+	if record, live := byokGatewayOwnerLive(); live {
+		if !record.outdated() {
+			return nil
+		}
+		if err := stopOwnedBYOKGateway(record); err != nil {
+			return err
+		}
 	}
 	reclaimStaleBYOKOwner()
 	if err := LoadBYOKRoutes(); err != nil {
@@ -436,7 +434,7 @@ func StartBYOKGateway() error {
 		_ = proxyKill(cmd.Process)
 		return err
 	}
-	record := byokGatewayOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start}
+	record := byokGatewayOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start, Version: util.ToklessVersion()}
 	b, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -487,36 +485,11 @@ func RunBYOKGatewayServe() error {
 			_ = laneListener.Close()
 		}
 	}()
-	current, ok := coordinator.Current()
-	if !ok {
-		return fmt.Errorf("routing snapshot unavailable")
+	saved, err := util.ReadRoutingState()
+	if err != nil {
+		return err
 	}
-	if currentState, err := util.ReadRoutingState(); err != nil {
-		return fmt.Errorf("read routing state: %w", err)
-	} else if currentState.State == util.RoutingStatePreparing {
-		stopped := currentState
-		stopped.Generation++
-		stopped.PreviousGeneration = currentState.Generation
-		stopped.State = util.RoutingStateStopped
-		stopped.CommitNonce = ""
-		for i := range stopped.Lanes {
-			stopped.Lanes[i].Generation = stopped.Generation
-			stopped.Lanes[i].Ready = false
-		}
-		for i := range stopped.Routes {
-			stopped.Routes[i].Generation = stopped.Generation
-			stopped.Routes[i].Revoked = true
-			stopped.Routes[i].RevokedGeneration = stopped.Generation
-		}
-		if err := coordinator.Publish(stopped); err != nil {
-			return fmt.Errorf("recover stale BYOK preparation: %w", err)
-		}
-		current, ok = coordinator.Current()
-		if !ok {
-			return fmt.Errorf("routing snapshot unavailable after recovery")
-		}
-	}
-	preparing, committed, laneListeners, err := buildBYOKRoutingStates(coordinator.Nonce(), current.Generation()+1, current.Generation(), routes)
+	preparing, committed, laneListeners, err := buildBYOKRoutingStates(coordinator.Nonce(), saved.Generation+1, saved.Generation, routes)
 	if err != nil {
 		return err
 	}
@@ -533,7 +506,7 @@ func RunBYOKGatewayServe() error {
 	laneServers := make([]*http.Server, 0, len(routes))
 	laneErrors := make(chan error, len(routes))
 	for i, route := range routes {
-		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+		laneServer := &http.Server{Handler: byokLaneHandler(route, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 		laneServers = append(laneServers, laneServer)
 		go func(errors chan<- error, server *http.Server, listener net.Listener) {
 			errors <- server.Serve(listener)
@@ -576,6 +549,9 @@ func RunBYOKGatewayServe() error {
 	routesChanged := make(chan struct{}, 1)
 	// Fail-closed revocation watcher: invalidates active routes on file deletion, corruption, or token revocation.
 	go runBYOKWatcher(byokRoutesPath(), stopWatcher, 100*time.Millisecond, routesChanged)
+	// A failed rebuild is retried until it succeeds.
+	retry := time.AfterFunc(time.Hour, func() { signalBYOKRoutesChanged(routesChanged) })
+	defer retry.Stop()
 	for {
 		select {
 		case err := <-serverErrors:
@@ -597,13 +573,21 @@ func RunBYOKGatewayServe() error {
 			return fmt.Errorf("BYOK lane stopped: %w", err)
 		case <-routesChanged:
 			if err := LoadBYOKRoutes(); err != nil {
+				retry.Reset(time.Second)
 				continue
 			}
 			nextRoutes := configuredBYOKRoutes()
-			if equalBYOKRoutes(routes, nextRoutes) {
+			if len(nextRoutes) == 0 || equalBYOKRoutes(routes, nextRoutes) {
 				continue
 			}
-			preparing, nextCommitted, nextListeners, buildErr := buildBYOKRoutingStates(coordinator.Nonce(), committed.Generation+1, committed.Generation, nextRoutes)
+			routes = nil
+			retry.Reset(time.Second)
+			saved, err := util.ReadRoutingState()
+			if err != nil {
+				util.L.Warn("rebuild BYOK routes: " + err.Error())
+				continue
+			}
+			preparing, nextCommitted, nextListeners, buildErr := buildBYOKRoutingStates(coordinator.Nonce(), saved.Generation+1, saved.Generation, nextRoutes)
 			if buildErr != nil {
 				util.L.Warn("rebuild BYOK routes: " + buildErr.Error())
 				continue
@@ -618,7 +602,7 @@ func RunBYOKGatewayServe() error {
 					util.L.Warn("rebuild BYOK routes: invalid upstream for " + route.ID)
 					break
 				}
-				laneServer := &http.Server{Handler: byokProxy(route.ID, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+				laneServer := &http.Server{Handler: byokLaneHandler(route, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 				nextServers = append(nextServers, laneServer)
 				go func(errors chan<- error, s *http.Server, l net.Listener) { errors <- s.Serve(l) }(nextErrors, laneServer, nextListeners[i])
 			}
@@ -634,21 +618,9 @@ func RunBYOKGatewayServe() error {
 				}
 			}
 			if ready {
-				if publishErr := coordinator.Publish(preparing); publishErr != nil {
-					util.L.Warn("rebuild BYOK routes: publish preparation: " + publishErr.Error())
+				if replaceErr := coordinator.Replace(preparing, nextCommitted); replaceErr != nil {
+					util.L.Warn("rebuild BYOK routes: " + replaceErr.Error())
 					ready = false
-				} else if publishErr = coordinator.Publish(nextCommitted); publishErr != nil {
-					util.L.Warn("rebuild BYOK routes: publish committed state: " + publishErr.Error())
-					ready = false
-				}
-			}
-			if ready {
-				for _, lane := range nextCommitted.Lanes {
-					if _, acquireErr := coordinator.Acquire(nextCommitted, lane); acquireErr != nil {
-						util.L.Warn("rebuild BYOK routes: acquire lane " + lane.ID + ": " + acquireErr.Error())
-						ready = false
-						break
-					}
 				}
 			}
 			if !ready {
@@ -656,83 +628,23 @@ func RunBYOKGatewayServe() error {
 					_ = s.Close()
 				}
 				closeListeners(nextListeners)
-				if cur, ok := coordinator.Current(); ok && cur.Generation() > committed.Generation {
-					curGen := cur.Generation()
-					needPreparing := cur.Generation() != preparing.Generation
-					rollbackCommitted := committed
-					rollbackCommitted.Lanes = append(committed.Lanes[:0:0], committed.Lanes...)
-					rollbackCommitted.Routes = append(committed.Routes[:0:0], committed.Routes...)
-					if needPreparing {
-						rollbackCommitted.Generation = curGen + 2
-						rollbackCommitted.PreviousGeneration = curGen + 1
-					} else {
-						rollbackCommitted.Generation = curGen + 1
-						rollbackCommitted.PreviousGeneration = curGen
-					}
-					rollbackCommitted.CoordinatorNonce = coordinator.Nonce()
-					rollbackCommitNonce, rollbackErr := util.NewRoutingToken()
-					rollbackCommitted.CommitNonce = rollbackCommitNonce
-					rollbackCommitted.State = util.RoutingStateCommitted
-					for i := range rollbackCommitted.Lanes {
-						rollbackCommitted.Lanes[i].Generation = rollbackCommitted.Generation
-						rollbackCommitted.Lanes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
-						rollbackCommitted.Lanes[i].Ready = true
-					}
-					for i := range rollbackCommitted.Routes {
-						rollbackCommitted.Routes[i].Generation = rollbackCommitted.Generation
-						rollbackCommitted.Routes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
-						rollbackCommitted.Routes[i].Revoked = false
-						rollbackCommitted.Routes[i].RevokedGeneration = 0
-					}
-					if needPreparing {
-						rollbackPreparing := rollbackCommitted
-						rollbackPreparing.Lanes = append(rollbackCommitted.Lanes[:0:0], rollbackCommitted.Lanes...)
-						rollbackPreparing.Routes = append(rollbackCommitted.Routes[:0:0], rollbackCommitted.Routes...)
-						rollbackPreparing.Generation = curGen + 1
-						rollbackPreparing.PreviousGeneration = curGen
-						rollbackPreparing.State = util.RoutingStatePreparing
-						rollbackPreparing.CommitNonce = ""
-						for i := range rollbackPreparing.Lanes {
-							rollbackPreparing.Lanes[i].Generation = rollbackPreparing.Generation
-							rollbackPreparing.Lanes[i].Ready = false
-						}
-						for i := range rollbackPreparing.Routes {
-							rollbackPreparing.Routes[i].Generation = rollbackPreparing.Generation
-							rollbackPreparing.Routes[i].Revoked = true
-							rollbackPreparing.Routes[i].RevokedGeneration = rollbackPreparing.Generation
-						}
-						if rollbackErr == nil {
-							rollbackErr = coordinator.Publish(rollbackPreparing)
-						}
-					}
-					if rollbackErr == nil {
-						rollbackErr = coordinator.Publish(rollbackCommitted)
-					}
-					if rollbackErr == nil {
-						for _, lane := range rollbackCommitted.Lanes {
-							if _, rollbackErr = coordinator.Acquire(rollbackCommitted, lane); rollbackErr != nil {
-								break
-							}
-						}
-					}
-					if rollbackErr != nil {
-						util.L.Warn("rebuild BYOK routes: rollback failed: " + rollbackErr.Error())
-					} else {
-						committed = rollbackCommitted
-					}
-				}
 				continue
 			}
-			oldServers, oldListeners := laneServers, laneListeners
-			laneServers, laneListeners, committed, routes = nextServers, nextListeners, nextCommitted, nextRoutes
-			for _, s := range oldServers {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = s.Shutdown(ctx)
-				cancel()
-			}
-			closeListeners(oldListeners)
+			retry.Stop()
+			go retireBYOKLanes(laneServers)
+			laneServers, laneListeners, routes = nextServers, nextListeners, nextRoutes
 			laneErrors = nextErrors
 		}
+	}
+}
+
+// retireBYOKLanes waits before closing: a request may already be on its way to an old lane.
+func retireBYOKLanes(servers []*http.Server) {
+	time.Sleep(time.Second)
+	for _, server := range servers {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = server.Shutdown(ctx)
+		cancel()
 	}
 }
 
@@ -741,19 +653,6 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 	defer ticker.Stop()
 	var lastHash [32]byte
 	var hasHash bool
-
-	// Initialize hash baseline immediately before entering loop
-	if initialData, err := util.ReadFileRetry(routesPath); err == nil {
-		lastHash = sha256.Sum256(initialData)
-		hasHash = true
-	} else {
-		reloadErrStr := fmt.Sprintf("failed reading BYOK routes: %v", err)
-		if os.IsNotExist(err) {
-			reloadErrStr = "BYOK route registry not found"
-		}
-		byokReloadErr.Store(&reloadErrStr)
-		_ = LoadBYOKRoutes()
-	}
 
 	for {
 		select {
@@ -775,8 +674,7 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 			h := sha256.Sum256(data)
 			if !hasHash || h != lastHash {
 				lastHash = h
-				hasHash = true
-				if LoadBYOKRoutes() == nil {
+				if hasHash = LoadBYOKRoutes() == nil; hasHash {
 					signalBYOKRoutesChanged(routesChanged)
 				}
 			}
@@ -848,6 +746,7 @@ func buildBYOKRoutingStates(coordinatorNonce string, generation, previousGenerat
 	committed.State = util.RoutingStateCommitted
 	committed.CommitNonce, err = util.NewRoutingToken()
 	if err != nil {
+		closeListeners(listeners)
 		return util.RoutingState{}, util.RoutingState{}, nil, err
 	}
 	for i := range committed.Lanes {
@@ -860,6 +759,7 @@ func buildBYOKRoutingStates(coordinatorNonce string, generation, previousGenerat
 		committed.Routes[i].RevokedGeneration = 0
 	}
 	if err := util.ValidateRoutingState(committed); err != nil {
+		closeListeners(listeners)
 		return util.RoutingState{}, util.RoutingState{}, nil, err
 	}
 	return preparing, committed, listeners, nil
@@ -909,17 +809,18 @@ func StopBYOKGateway() error {
 		defer cancel()
 		return server.Shutdown(ctx)
 	}
-	if !byokGatewayOwnerLive() {
-		_ = os.Remove(byokGatewayPIDPath())
+	record, ok := byokGatewayOwned()
+	if !ok {
 		if byokGatewayLive() {
 			return fmt.Errorf("BYOK gateway is running but ownership cannot be verified")
 		}
+		_ = os.Remove(byokGatewayPIDPath())
 		return nil
 	}
-	record, ok := byokGatewayOwned()
-	if !ok {
-		return fmt.Errorf("BYOK gateway ownership record unavailable")
-	}
+	return stopOwnedBYOKGateway(record)
+}
+
+func stopOwnedBYOKGateway(record byokGatewayOwnership) error {
 	proc, err := os.FindProcess(record.PID)
 	if err != nil {
 		return err
@@ -930,6 +831,7 @@ func StopBYOKGateway() error {
 	_ = proxyKill(proc)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		proxyChildExited(proc) // macOS reports an unreaped child as running
 		if proxyGone(proc) && !byokGatewayLive() {
 			_ = os.Remove(byokGatewayPIDPath())
 			return nil
@@ -1225,6 +1127,7 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 			stop := context.AfterFunc(coordinatorContext, cancel)
 			defer func() { stop(); cancel() }()
 			r = r.WithContext(requestContext)
+			r.Header.Set(byokLaneAuthHeader, route.Token)
 		}
 		target, err := url.Parse(proxyTarget)
 		if err != nil {
@@ -1232,8 +1135,15 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 			return
 		}
 		proxy := byokProxy(route.ID, target)
-		proxy.ServeHTTP(w, r)
+		serveBYOKProxy(proxy, w, r)
 	})
+}
+
+// serveBYOKProxy keeps the request body open once the reply starts; closing it
+// under the transport's last read would cut the stream of a fast upstream.
+func serveBYOKProxy(proxy *httputil.ReverseProxy, w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).EnableFullDuplex()
+	proxy.ServeHTTP(w, r)
 }
 
 func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
@@ -1249,7 +1159,7 @@ func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = getBYOKTransport()
+	proxy.Transport = byokTransportFactory()
 	proxy.BufferPool = byokBufferPool
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -1273,4 +1183,22 @@ func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
 		tbl.proxyMu.Unlock()
 	}
 	return proxy
+}
+
+// byokLaneHandler refuses local processes that bypass the gateway, and stops
+// serving once its route is changed or revoked.
+func byokLaneHandler(route BYOKRoute, target *url.URL) http.Handler {
+	proxy := byokProxy(route.ID, target)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if route.Token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get(byokLaneAuthHeader)), []byte(route.Token)) != 1 {
+			http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+			return
+		}
+		if tbl := activeBYOKRoutes.Load(); tbl != nil && tbl.items[route.ID] != route {
+			http.Error(w, "BYOK route changed", http.StatusBadGateway)
+			return
+		}
+		r.Header.Del(byokLaneAuthHeader)
+		serveBYOKProxy(proxy, w, r)
+	})
 }

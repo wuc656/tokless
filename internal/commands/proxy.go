@@ -171,6 +171,7 @@ func proxyAgentPresentImpl(id string) bool {
 
 var stopProxy = headroompkg.StopProxy
 var startProxy = headroompkg.StartProxy
+var restartOutdatedBYOKGateway = headroompkg.RestartOutdatedBYOKGateway
 var enableProxyAutostart = headroompkg.EnableProxyAutostart
 var disableProxyAutostart = headroompkg.DisableProxyAutostart
 var proxyAutostartEnabled = headroompkg.ProxyAutostartEnabled
@@ -438,6 +439,22 @@ func RunProxyUp(opts InitOptions) int {
 		if grokSelected {
 			util.L.Sub("shared Headroom: not needed for Grok OAuth")
 		}
+	} else if err := startProxy(); err != nil {
+		// Wiring can register upstreams the running proxy does not allow yet.
+		util.L.Err(err.Error())
+		rollback()
+		if !sharedStarted {
+			// Other agents still use the proxy that was already running.
+			if err := startProxy(); err != nil {
+				util.L.Sub("proxy rollback failed: " + err.Error())
+			} else if proxyAutostartConfigured() {
+				if err := enableProxyAutostart(); err != nil {
+					util.L.Sub("autostart: " + err.Error())
+				}
+			}
+		}
+		logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+		return 1
 	} else if err := enableProxyAutostart(); err != nil {
 		if util.ProxyAutostartAllowed() {
 			util.L.Sub("autostart: " + err.Error())
@@ -637,7 +654,8 @@ func RunProxyDown(opts InitOptions) int {
 			continue
 		}
 		switch {
-		case removeProxyAgent(id):
+		// OpenCode v1 and v2 can share a config, so removing one clears both.
+		case removeProxyAgent(id), wiredBefore[id] && !proxyAgentPresent(id):
 			util.L.Ok(id + ": proxy wiring removed")
 		case wiredBefore[id]:
 			util.L.Err(id + ": unwire failed — removal did not take effect; leaving config untouched")

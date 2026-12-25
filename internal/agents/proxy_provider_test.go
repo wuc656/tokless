@@ -1,9 +1,13 @@
 package agents
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -287,5 +291,252 @@ func TestRollbackBYOKRouteLeavesRecreatedRoute(t *testing.T) {
 	got, ok := util.ReadBYOKRoute("cmd:acme")
 	if !ok || got.Upstream != "https://other.example.test/v1" {
 		t.Fatalf("rollback clobbered a recreated route: %+v (exists=%v)", got, ok)
+	}
+}
+
+func TestProxyStashLockHelperProcess(t *testing.T) {
+	if os.Getenv("TOKLESS_STASH_LOCK_HELPER") != "1" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+}
+
+func startStashLockHelper(t *testing.T) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProxyStashLockHelperProcess$")
+	cmd.Env = append(os.Environ(), "TOKLESS_STASH_LOCK_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd
+}
+
+func stashLockTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.stash.lock")
+}
+
+func writeStashLock(t *testing.T, lockPath string, pid int, age time.Duration) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := fmt.Sprintf("%d-%d", pid, 12345)
+	if err := os.WriteFile(lockPath, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-age)
+	if err := os.Chtimes(lockPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func setStashLockTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := proxyStashLockTimeout
+	proxyStashLockTimeout = d
+	t.Cleanup(func() { proxyStashLockTimeout = old })
+}
+
+func TestProxyStashLockUncontended(t *testing.T) {
+	stashLockTestHome(t)
+	ran := false
+	if err := withProxyRouteStashLock(func() error { ran = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !ran {
+		t.Fatal("fn did not run under uncontended lock")
+	}
+	if _, err := os.Stat(proxyRouteStashLock()); !os.IsNotExist(err) {
+		t.Fatalf("lock file should be removed after release; stat err = %v", err)
+	}
+}
+
+func TestProxyStashLockLivePIDTimesOut(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 300*time.Millisecond)
+	child := startStashLockHelper(t)
+	token := writeStashLock(t, lockPath, child.Process.Pid, 15*time.Second)
+
+	ran := false
+	start := time.Now()
+	err := withProxyRouteStashLock(func() error { ran = true; return nil })
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error for lock held by live PID")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error should describe the timeout: %v", err)
+	}
+	if ran {
+		t.Fatal("fn must not run when lock acquisition times out")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("acquisition not bounded: elapsed = %v", elapsed)
+	}
+	content, rerr := os.ReadFile(lockPath)
+	if rerr != nil || string(content) != token {
+		t.Fatalf("live lock was disturbed: content=%q err=%v", content, rerr)
+	}
+}
+
+func TestProxyStashLockSelfPIDTimesOut(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 300*time.Millisecond)
+	token := writeStashLock(t, lockPath, os.Getpid(), 15*time.Second)
+
+	ran := false
+	start := time.Now()
+	err := withProxyRouteStashLock(func() error { ran = true; return nil })
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error for self-PID lock, got %v", err)
+	}
+	if ran {
+		t.Fatal("fn must not run when lock acquisition times out")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("acquisition not bounded: elapsed = %v", elapsed)
+	}
+	content, rerr := os.ReadFile(lockPath)
+	if rerr != nil || string(content) != token {
+		t.Fatalf("lock was disturbed: content=%q err=%v", content, rerr)
+	}
+}
+
+func TestProxyStashLockDeadPIDTakenOver(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 5*time.Second)
+	dead := exec.Command(os.Args[0], "-test.run=^TestProxyStashLockHelperProcess$")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	deadPID := dead.Process.Pid
+	if proxyProcessAlive(deadPID) {
+		t.Skipf("exited child PID %d unexpectedly still alive (recycled?)", deadPID)
+	}
+	writeStashLock(t, lockPath, deadPID, 15*time.Second)
+
+	ran := false
+	if err := withProxyRouteStashLock(func() error { ran = true; return nil }); err != nil {
+		t.Fatalf("dead-owner lock should be taken over: %v", err)
+	}
+	if !ran {
+		t.Fatal("fn did not run after stale takeover")
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("lock file should be removed after release; stat err = %v", err)
+	}
+}
+
+func TestProxyStashLockAbandonedLivePIDTakenOver(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 5*time.Second)
+	child := startStashLockHelper(t)
+	writeStashLock(t, lockPath, child.Process.Pid, proxyStashLockAbandonedAfter+time.Minute)
+
+	ran := false
+	if err := withProxyRouteStashLock(func() error { ran = true; return nil }); err != nil {
+		t.Fatalf("abandoned lock should be taken over: %v", err)
+	}
+	if !ran {
+		t.Fatal("fn did not run after abandoned-lock takeover")
+	}
+}
+
+func TestBYOKGatewayWiringKeepsProviderPath(t *testing.T) {
+	gateway := util.BYOKGatewayEndpoint()
+	for base, want := range map[string]string{
+		"https://provider.example":        gateway,
+		"https://provider.example/api":    gateway,
+		"https://provider.example/v1/":    gateway + "/v1",
+		"https://provider.example/api/v1": gateway + "/v1",
+	} {
+		stale := gateway
+		if want == gateway {
+			stale = gateway + "/v1"
+		}
+		t.Run("codex "+base, func(t *testing.T) {
+			codexProxyTestHome(t)
+			t.Setenv("PROVIDER_API_KEY", "test-key")
+			path := util.CodexPathsResolved().Config
+			if err := util.WriteFile(path, "model_provider = \"p\"\n\n[model_providers.p]\nbase_url = \""+base+"\"\nenv_key = \"PROVIDER_API_KEY\"\nwire_api = \"responses\"\n"); err != nil {
+				t.Fatal(err)
+			}
+			check := func() string {
+				t.Helper()
+				changed, _ := ConfigureCodexProxy()
+				raw, _ := util.ReadFileSafe(path)
+				if got := codexRootValue(raw, "openai_base_url"); !changed || got != want || !CodexProxyWired() {
+					t.Fatalf("changed=%v endpoint=%q, want %q", changed, got, want)
+				}
+				return raw
+			}
+			raw := check()
+			if err := util.WriteFile(path, strings.ReplaceAll(raw, `"`+want+`"`, `"`+stale+`"`)); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			if changed, _ := ConfigureCodexProxy(); changed {
+				t.Fatal("repeat configure must not change the config")
+			}
+			if !RemoveCodexProxy() || CodexProxyWired() {
+				t.Fatal("remove failed")
+			}
+		})
+		t.Run("kilo "+base, func(t *testing.T) {
+			codexProxyTestHome(t)
+			cfg := util.TryParseJsonc(`{"provider":{"p":{"options":{"baseURL":"` + base + `","apiKey":"k"}}}}`)
+			stash := map[string]proxyRouteStashEntry{}
+			for range 2 {
+				if changed, _, _ := kiloNativeRoutes(cfg, stash); !changed {
+					t.Fatal("wiring did not change the provider")
+				}
+				if raw := util.StringifyJSON(cfg); !strings.Contains(raw, `"baseURL": "`+want+`"`) {
+					t.Fatalf("want baseURL %q in:\n%s", want, raw)
+				}
+				if changed, _, _ := kiloNativeRoutes(cfg, stash); changed {
+					t.Fatal("repeat wiring must not change the provider")
+				}
+				cfg = util.TryParseJsonc(strings.Replace(util.StringifyJSON(cfg), `"`+want+`"`, `"`+stale+`"`, 1))
+			}
+		})
+		t.Run("droid "+base, func(t *testing.T) {
+			droidProxyTestHome(t)
+			if err := util.WriteFile(droidSettingsFile(), `{"customModels":[{"model":"m","baseUrl":"`+base+`","apiKey":"k","provider":"generic-chat-completion-api"}]}`); err != nil {
+				t.Fatal(err)
+			}
+			check := func() string {
+				t.Helper()
+				changed, _ := ConfigureDroidProxy()
+				raw, _ := util.ReadFileSafe(droidSettingsFile())
+				if !changed || !strings.Contains(raw, `"baseUrl": "`+want+`"`) || !DroidProxyWired() {
+					t.Fatalf("changed=%v, want baseUrl %q in:\n%s", changed, want, raw)
+				}
+				return raw
+			}
+			raw := check()
+			if err := util.WriteFile(droidSettingsFile(), strings.Replace(raw, `"`+want+`"`, `"`+stale+`"`, 1)); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			if changed, _ := ConfigureDroidProxy(); changed {
+				t.Fatal("repeat configure must not change the settings")
+			}
+			if raw, _ := util.ReadFileSafe(droidSettingsFile()); !RemoveDroidProxy() {
+				t.Fatalf("remove failed:\n%s", raw)
+			}
+			if raw, _ := util.ReadFileSafe(droidSettingsFile()); !strings.Contains(raw, `"baseUrl": "`+base+`"`) {
+				t.Fatalf("provider URL not restored:\n%s", raw)
+			}
+		})
 	}
 }

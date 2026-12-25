@@ -175,6 +175,39 @@ func TestBYOKGatewayRebuildOnLateRouteChange(t *testing.T) {
 	}
 	waitRequest("route-b", tokenB, http.StatusBadGateway)
 	waitRequest("route-a", tokenA, http.StatusOK)
+
+	// A route change that saved only its preparation must not block later ones.
+	interrupted, err := util.ReadRoutingState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted.PreviousGeneration = interrupted.Generation
+	interrupted.Generation++
+	interrupted.State, interrupted.CommitNonce = util.RoutingStatePreparing, ""
+	for i := range interrupted.Lanes {
+		interrupted.Lanes[i].Generation, interrupted.Lanes[i].Ready = interrupted.Generation, false
+	}
+	for i := range interrupted.Routes {
+		interrupted.Routes[i].Generation = interrupted.Generation
+		interrupted.Routes[i].Revoked, interrupted.Routes[i].RevokedGeneration = true, interrupted.Generation
+	}
+	encoded, err := util.EncodeRoutingState(interrupted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFileAtomic(util.RoutingStatePath(), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenB, err = util.NewRoutingToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveBYOKRoutes([]BYOKRoute{{ID: "route-a", Token: tokenA, Protocol: "openai-chat", Upstream: upstreamA.URL}, {ID: "route-b", Token: tokenB, Protocol: "openai-chat", Upstream: upstreamB.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	waitRequest("route-b", tokenB, http.StatusOK)
+	waitRequest("route-a", tokenA, http.StatusOK)
+
 	routesPath := byokRoutesPath()
 	valid, err := os.ReadFile(routesPath)
 	if err != nil {
@@ -800,6 +833,22 @@ func TestBYOKGatewayVirtualPathPrefixRouting(t *testing.T) {
 	}
 }
 
+func TestBYOKRoutesConfiguredSeesRoutesAddedAfterFirstCheck(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride(""); activeBYOKRoutes.Store(nil) })
+	activeBYOKRoutes.Store(nil)
+	if BYOKRoutesConfigured() {
+		t.Fatal("routes configured before any wiring")
+	}
+	if _, _, err := util.UpsertBYOKRoute("codex:x", "openai-responses", "https://api.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if !BYOKRoutesConfigured() {
+		t.Fatal("route added by wiring not seen, so the gateway would never start")
+	}
+}
+
 func TestBYOKGatewayFailsClosedOnDeletedRegistry(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
@@ -1131,26 +1180,6 @@ func TestByokGatewayOwnedRejectsTamperedStartFingerprint(t *testing.T) {
 	}
 	if _, owned := byokGatewayOwned(); owned {
 		t.Fatal("stale start fingerprint must not verify as owned")
-	}
-}
-
-func TestGetBYOKTransportInvalidatesOnFactoryChange(t *testing.T) {
-	if a, b := getBYOKTransport(), getBYOKTransport(); a != b {
-		t.Fatalf("default getBYOKTransport() did not cache transport: %p != %p", a, b)
-	}
-
-	orig := byokTransportFactory
-	t.Cleanup(func() { byokTransportFactory = orig })
-
-	t1 := &http.Transport{}
-	t2 := &http.Transport{}
-	byokTransportFactory = func() http.RoundTripper { return t1 }
-	if got := getBYOKTransport(); got != t1 {
-		t.Fatalf("first getBYOKTransport() != t1")
-	}
-	byokTransportFactory = func() http.RoundTripper { return t2 }
-	if got := getBYOKTransport(); got != t2 {
-		t.Fatalf("second getBYOKTransport() returned stale transport instead of t2")
 	}
 }
 

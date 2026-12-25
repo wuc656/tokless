@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -17,37 +18,26 @@ import (
 
 var byokRegistryLock sync.Mutex
 
+var byokRegistryLockTimeout = 30 * time.Second
+
+var errFileLocked = errors.New("file is locked")
+
+// withBYOKRegistryLock serializes registry updates across processes. The OS
+// drops the lock when its holder dies, so it is never stolen.
 func withBYOKRegistryLock(fn func() error) error {
 	if err := EnsureDir(HeadroomPathsResolved().Root); err != nil {
 		return err
 	}
 	path := filepath.Join(HeadroomPathsResolved().Root, "byok.routes.lock")
-	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	deadline := time.Now().Add(byokRegistryLockTimeout)
 	for {
-		file, err := CreateLockFile(path)
+		release, err := acquireRoutingFileLock(path)
 		if err == nil {
-			if _, err = file.WriteString(token); err == nil {
-				err = file.Close()
-			} else {
-				_ = file.Close()
-			}
-			if err != nil {
-				_ = os.Remove(path)
-				return err
-			}
-			defer func() {
-				if raw, readErr := ReadFileRetry(path); readErr == nil && string(raw) == token {
-					_ = RemoveLockFile(path)
-				}
-			}()
+			defer release()
 			return fn()
 		}
-		if !os.IsExist(err) {
-			return err
-		}
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > 30*time.Second {
-			_ = RemoveLockFile(path)
-			continue
+		if !errors.Is(err, errFileLocked) || time.Now().After(deadline) {
+			return fmt.Errorf("lock BYOK route registry: %w", err)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -236,7 +226,12 @@ func UpsertBYOKRoute(id, protocol, upstream string) (BYOKRoute, BYOKRoute, error
 	var result, previous BYOKRoute
 	err := withBYOKRegistryLock(func() error {
 		routes := []BYOKRoute{}
-		if raw, err := ReadFileRetry(byokRoutesPath()); err == nil {
+		raw, readErr := ReadFileRetry(byokRoutesPath())
+		if readErr != nil && !os.IsNotExist(readErr) {
+			// Treating this as empty would overwrite every existing route.
+			return fmt.Errorf("read BYOK route registry: %w", readErr)
+		}
+		if readErr == nil {
 			var parseErr error
 			routes, parseErr = ParseBYOKRoutes(string(raw))
 			if parseErr != nil {
@@ -331,6 +326,37 @@ func byokRoutesFor(agentID string) []BYOKRoute {
 		}
 	}
 	return filtered
+}
+
+// RestoreBYOKRoutes re-adds deleted routes with their original tokens. An ID
+// that is registered again is left alone.
+func RestoreBYOKRoutes(routes []BYOKRoute) error {
+	byokRegistryLock.Lock()
+	defer byokRegistryLock.Unlock()
+	return withBYOKRegistryLock(func() error {
+		var current []BYOKRoute
+		raw, err := ReadFileRetry(byokRoutesPath())
+		if err == nil {
+			current, err = ParseBYOKRoutes(string(raw))
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		seen := make(map[string]bool, len(current))
+		for _, route := range current {
+			seen[route.ID] = true
+		}
+		for _, route := range routes {
+			if !seen[route.ID] {
+				current = append(current, route)
+			}
+		}
+		content, err := EncodeBYOKRoutes(current)
+		if err != nil {
+			return err
+		}
+		return WriteFileAtomic(byokRoutesPath(), content, 0o600)
+	})
 }
 
 // DeleteBYOKRoute removes a route from the registry by ID.

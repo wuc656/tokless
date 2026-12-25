@@ -100,7 +100,7 @@ command:
 	}()
 	go func() {
 		select {
-		case <-sigCh:
+		case sig := <-sigCh:
 			mcpSpawnMu.Lock()
 			mcpSignalSeen = true
 			c := activeMcpChild.Load()
@@ -108,7 +108,7 @@ command:
 			if c != nil {
 				util.KillProcessTree(c)
 			}
-			os.Exit(0)
+			os.Exit(128 + int(sig.(syscall.Signal)))
 		case <-done:
 		}
 	}()

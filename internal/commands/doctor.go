@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
@@ -177,30 +178,41 @@ func RunDoctor(offline, fix bool) int {
 		}
 	}
 
+	// These spawn slow processes, so run them alongside the agent probes.
+	projectDir, isProject, projectErr := cursorProjectDir(false)
+	statsCh := make(chan map[string][]string, 1)
+	go func() { statsCh <- doctorToolStats(projectDirOrCwd(), isProject) }()
 	var versionsCh chan map[string]util.VersionInfo
 	if !offline && os.Getenv("TOKLESS_TEST") != "1" {
 		versionsCh = make(chan map[string]util.VersionInfo, 1)
-		go func() {
-			versionsCh <- util.GatherVersions()
-		}()
+		go func() { versionsCh <- util.GatherVersions() }()
 	}
-
 	var reports []agentReport
 	for _, agent := range allAgents {
 		if !installedIDs[agent.ID] {
 			continue
 		}
-		missing := doctorMissingTools(toolManifests, agent.ID)
-		runtime := probeAgentRuntime(agent.ID)
 		reports = append(reports, agentReport{
 			id:        agent.ID,
 			label:     agent.Label,
 			installed: true,
-			wired:     len(missing) == 0 && len(runtime) == 0,
-			missing:   missing,
-			runtime:   runtime,
+			missing:   doctorMissingTools(toolManifests, agent.ID),
 		})
 	}
+	var probes sync.Map
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i := range reports {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			reports[i].runtime = probeAgentRuntime(reports[i].id, &probes)
+			reports[i].wired = len(reports[i].missing) == 0 && len(reports[i].runtime) == 0
+		}()
+	}
+	wg.Wait()
 
 	util.TreeTop("Agents")
 	if len(reports) == 0 {
@@ -255,9 +267,8 @@ func RunDoctor(offline, fix bool) int {
 	}
 	util.TreeClose()
 
-	projectDir, isProject, projectErr := cursorProjectDir(false)
 	util.TreeCorner("Stats")
-	toolStats := doctorToolStats(projectDirOrCwd(), isProject)
+	toolStats := <-statsCh
 	toolIDs := []string{"headroom", "rtk", "codegraph", "context-mode"}
 	printed := 0
 	for _, id := range toolIDs {
@@ -342,9 +353,10 @@ func RunDoctor(offline, fix bool) int {
 		if repaired {
 			// Status/exit below must reflect the post-repair state, not
 			// the reports probed before the fix ran.
+			var probes sync.Map
 			for i := range reports {
 				reports[i].missing = doctorMissingTools(toolManifests, reports[i].id)
-				reports[i].runtime = probeAgentRuntime(reports[i].id)
+				reports[i].runtime = probeAgentRuntime(reports[i].id, &probes)
 				reports[i].wired = len(reports[i].missing) == 0 && len(reports[i].runtime) == 0
 			}
 		}

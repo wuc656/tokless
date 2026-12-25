@@ -3,25 +3,14 @@ package util
 import (
 	"archive/tar"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
-
-// DownloadAndExtractTarGz fetches a tar.gz and unpacks it as-is into dest.
-func DownloadAndExtractTarGz(url, dest string) error {
-	tmp, err := downloadToTemp(url)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-	return ExtractTarGzFlat(tmp, dest)
-}
 
 // nodeUnixArch maps GOARCH to the nodejs.org arch token ("" = unsupported).
 func nodeUnixArch() string {
@@ -53,35 +42,9 @@ func nodeUnixInstallDir() string {
 }
 
 func installNodeUnixTarball() bool {
-	arch := nodeUnixArch()
-	if arch == "" {
-		L.Err("unsupported architecture for Node install: " + runtime.GOARCH)
-		return false
-	}
-	indexToken, _ := nodeUnixDist(runtime.GOOS, arch)
-	entries, ok := fetchNodeIndex()
-	if !ok {
-		L.Err("couldn't fetch the Node.js release index")
-		return false
-	}
-	v, ok := nodeLTSVersion(entries, indexToken)
-	if !ok {
-		L.Err("no Node LTS tarball for " + indexToken)
-		return false
-	}
-	L.Info("Downloading Node.js " + v + " from nodejs.org…")
-	_, _, url := nodeUnixArtifact(runtime.GOOS, arch, v)
-	tarPath, err := downloadToTemp(url)
-	if err != nil {
-		L.Err("Node download failed: " + err.Error())
-		return false
-	}
-	defer os.Remove(tarPath)
-
 	dest := nodeUnixInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractTarGzStripRoot(tarPath, dest); err != nil {
-		L.Err("Node extract failed: " + err.Error())
+	if err := installNodeInto(dest, ""); err != nil {
+		L.Err(err.Error())
 		return false
 	}
 
@@ -100,12 +63,8 @@ func installNodeUnixTarball() bool {
 	return Which("node") != "" && Which("npm") != ""
 }
 
-func extractTarGzStripRoot(path, dest string) error { return extractTarGz(path, dest, true) }
-
-func ExtractTarGzFlat(path, dest string) error { return extractTarGz(path, dest, false) }
-
-func extractTarGz(path, dest string, stripRoot bool) error {
-	f, err := os.Open(path)
+func extractTarGz(archive, dest string, stripRoot bool) error {
+	f, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
@@ -137,6 +96,9 @@ func extractTarGz(path, dest string, stripRoot bool) error {
 		if rel == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
 			continue
 		}
+		if hasSymlinkParent(dest, rel) {
+			return fmt.Errorf("archive entry %s goes through a symlink", hdr.Name)
+		}
 		target := filepath.Join(dest, filepath.FromSlash(rel))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
@@ -147,6 +109,7 @@ func extractTarGz(path, dest string, stripRoot bool) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
+			_ = os.Remove(target) // never write through a symlink
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
 			if err != nil {
 				return err
@@ -159,6 +122,9 @@ func extractTarGz(path, dest string, stripRoot bool) error {
 				return err
 			}
 		case tar.TypeSymlink:
+			if path.IsAbs(hdr.Linkname) || filepath.IsAbs(hdr.Linkname) {
+				continue
+			}
 			resolved := filepath.Join(filepath.Dir(target), filepath.FromSlash(hdr.Linkname))
 			if r, err := filepath.Rel(dest, resolved); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 				continue
@@ -172,4 +138,14 @@ func extractTarGz(path, dest string, stripRoot bool) error {
 			}
 		}
 	}
+}
+
+// hasSymlinkParent reports whether a directory between dest and rel is a symlink.
+func hasSymlinkParent(dest, rel string) bool {
+	for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
+		if info, err := os.Lstat(filepath.Join(dest, filepath.FromSlash(dir))); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }

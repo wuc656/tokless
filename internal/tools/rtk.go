@@ -101,36 +101,15 @@ func rtkEnsureInstalled(opts core.RunOpts) (bool, error) {
 }
 
 func rtkInstallPrebuilt(asset string, opts core.RunOpts) bool {
-	url := "https://github.com/rtk-ai/rtk/releases/latest/download/" + asset
 	dest := filepath.Join(util.Home(), ".local", "bin")
-	_ = os.MkdirAll(dest, 0o755)
+	bin := "rtk"
+	if util.IsWin {
+		bin = "rtk.exe"
+	}
 	opts.Reportf("downloading binary", 0.3)
 	util.L.Sub("downloading " + asset + "…")
-	if util.IsWin {
-		opts.Reportf("extracting binary", 0.7)
-		if err := util.DownloadAndExtractZip(url, dest); err != nil {
-			return false
-		}
-		rtkBin := filepath.Join(dest, "rtk.exe")
-		if !util.Exists(rtkBin) || !util.BinaryHealthy(rtkBin) {
-			util.L.Debug("rtk prebuilt binary failed probe; trying fallback installers")
-			return false
-		}
-		util.PrependProcessPath(dest)
-		return true
-	}
-	opts.Reportf("extracting", 0.8)
-	if err := util.DownloadAndExtractTarGz(url, dest); err != nil {
-		return false
-	}
-	rtkBin := filepath.Join(dest, "rtk")
-	_ = os.Chmod(rtkBin, 0o755)
-	if !util.Exists(rtkBin) {
-		return false
-	}
-	if !util.BinaryHealthy(rtkBin) {
-		util.L.Debug("rtk prebuilt binary failed --version probe; trying fallback installers")
-		_ = os.Remove(rtkBin)
+	if err := util.InstallReleaseBinary("https://github.com/rtk-ai/rtk/releases/latest/download/", asset, filepath.Join(dest, bin)); err != nil {
+		util.L.Debug("rtk prebuilt install failed: " + err.Error() + "; trying fallback installers")
 		return false
 	}
 	util.PrependProcessPath(dest)
@@ -217,6 +196,8 @@ func RTKLocationFor(agentID string) (path, label string) {
 		return clineRtkHookPath(), "PreToolUse hook"
 	case "grok":
 		return agents.GrokRtkHookPath(), "PreToolUse hook"
+	case "kimi":
+		return util.KimiPathsResolved().Config, "PreToolUse hook"
 	default:
 		return "", ""
 	}
@@ -1493,6 +1474,7 @@ var rtkWiredAny = map[string]core.VerifyFn{
 	},
 	"cursor":    func() *bool { return core.BoolPtr(agents.HasCursorRtkHookOwned()) },
 	"zcode":     func() *bool { return core.BoolPtr(zcodeRtkVerify(false)) },
+	"kimi":      func() *bool { return core.BoolPtr(agents.HasKimiRtkHook()) },
 	"cline":     func() *bool { return core.BoolPtr(clineRtkVerify(false)) },
 	"kilo":      func() *bool { return core.BoolPtr(kiloRtkOwned()) },
 	"pi":        func() *bool { return core.BoolPtr(piRtkWired(false)) },
@@ -1570,6 +1552,13 @@ var rtk = &core.ToolManifest{
 			}
 			return zcodeWireRtk()
 		},
+		"kimi": func(opts core.RunOpts) (bool, error) {
+			if opts.DryRun {
+				util.L.Sub("[dry-run] would install Kimi PreToolUse hook (~/.kimi-code/config.toml [[hooks]])")
+				return true, nil
+			}
+			return agents.InstallKimiRtkHook(), nil
+		},
 		"dsh": func(opts core.RunOpts) (bool, error) {
 			if opts.DryRun {
 				util.L.Sub("[dry-run] would install dsh RTK rewrite plugin (~/.dsh/plugins/tokless-rtk.mjs + cordis.patch.yml insert row)")
@@ -1594,6 +1583,7 @@ var rtk = &core.ToolManifest{
 			return true, nil
 		},
 		"zcode": func(core.RunOpts) (bool, error) { return zcodeUnwireRtk() },
+		"kimi":  func(core.RunOpts) (bool, error) { return agents.RemoveKimiRtkHook(), nil },
 		"dsh":   func(core.RunOpts) (bool, error) { return agents.RemoveDshRtk(), nil },
 		"claude": func(core.RunOpts) (bool, error) {
 			removeClaudeRtkHookGroup()
@@ -1682,6 +1672,7 @@ var rtk = &core.ToolManifest{
 		"zcode": func() *bool {
 			return core.BoolPtr(zcodeRtkVerify(true))
 		},
+		"kimi": func() *bool { return core.BoolPtr(agents.HasKimiRtkHookCanonical()) },
 		"dsh": func() *bool {
 			return core.BoolPtr(agents.DshRtkWired())
 		},

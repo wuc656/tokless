@@ -338,6 +338,29 @@ func TestRunProxyDownRetainsDaemonWhenUnwireFails(t *testing.T) {
 	}
 }
 
+func TestRunProxyDownUnwiresSharedOpenCodeConfig(t *testing.T) {
+	proxyCmdTestHome(t)
+	oldStop, oldDisable := stopProxy, disableProxyAutostart
+	oldRemove, oldPresent := removeProxyAgent, proxyAgentPresent
+	t.Cleanup(func() {
+		stopProxy, disableProxyAutostart = oldStop, oldDisable
+		removeProxyAgent, proxyAgentPresent = oldRemove, oldPresent
+	})
+	stops, wired := 0, true
+	stopProxy = func() error { stops++; return nil }
+	disableProxyAutostart = func() error { return nil }
+	shared := func(id string) bool { return wired && (id == "opencode" || id == "opencode2") }
+	proxyAgentPresent = shared
+	removeProxyAgent = func(id string) bool {
+		removed := shared(id)
+		wired = wired && !removed
+		return removed
+	}
+	if got := RunProxyDown(InitOptions{}); got != 0 || stops != 1 {
+		t.Fatalf("exit = %d, proxy stops = %d, want 0 and 1", got, stops)
+	}
+}
+
 func setupOmpExactConfig(t *testing.T, preexistingState bool) (modelsPath, configPath, statePath string) {
 	t.Helper()
 	ompDir := agents.OmpAgentDirResolved()
@@ -419,6 +442,35 @@ func TestProxyUnwireOmpPreexistingAndNoStateExactConfig(t *testing.T) {
 				t.Fatal("ownership state left after proxy down")
 			}
 		})
+	}
+}
+
+// Headroom only accepts an upstream registered by wiring after a restart.
+func TestRunProxyUpRefreshesProxyAfterWiring(t *testing.T) {
+	proxyCmdTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	if err := os.MkdirAll(util.ClaudeCodePaths().Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldStart, oldEnable, oldAuto, oldRunning := startProxy, enableProxyAutostart, proxyAutostartEnabled, proxyRunning
+	oldConfigure, oldWired := configureProxyAgent, proxyAgentWired
+	t.Cleanup(func() {
+		startProxy, enableProxyAutostart, proxyAutostartEnabled, proxyRunning = oldStart, oldEnable, oldAuto, oldRunning
+		configureProxyAgent, proxyAgentWired = oldConfigure, oldWired
+	})
+	var calls []string
+	startProxy = func() error { calls = append(calls, "start"); return nil }
+	enableProxyAutostart = func() error { calls = append(calls, "autostart"); return nil }
+	proxyAutostartEnabled = func() bool { return true }
+	proxyRunning = func() bool { return true }
+	proxyAgentWired = func(string) bool { return false }
+	configureProxyAgent = func(string) bool { calls = append(calls, "wire"); return true }
+
+	if got := RunProxyUp(InitOptions{Agents: []string{"claude"}}); got != 0 {
+		t.Fatalf("proxy up exit = %d, want 0", got)
+	}
+	if got := strings.Join(calls, " "); got != "start wire start autostart" {
+		t.Fatalf("calls = %q", got)
 	}
 }
 

@@ -25,7 +25,9 @@ func ConfigureCodexMcpSafe(toolID string) (changed bool, file string, err error)
 	p := util.CodexPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
-	if codexMcpPresent(toolID) && !codexMcpRawOwned(raw, toolID) {
+	existing, present := codexMcpBlock(raw, toolID)
+	command, args := parseCodexMcpBlock(existing)
+	if present && !codexMcpRawOwned(raw, toolID) && !upstreamCodegraphArgv(toolID, append([]string{command}, args...)) {
 		return false, p.Config, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 	}
 	raw = sweepStaleHookStateEntries(raw)
@@ -44,7 +46,7 @@ func ConfigureCodexMcpSafe(toolID string) (changed bool, file string, err error)
 	block.Set("args", spawn.Args)
 	block.Set("enabled", true)
 	block.Set("default_tools_approval_mode", "approve")
-	next := util.UpsertBlock(sweepStaleHookStateEntries(raw), block, false)
+	next := util.UpsertBlock(raw, block, false)
 	next = applyCodexApprovalPolicy(next)
 	if next == raw {
 		return false, p.Config, nil
@@ -125,18 +127,10 @@ func codexProxyBlock(endpoint string, byok *openCodeBYOK) *util.TomlBlock {
 	return block
 }
 
-// codexBYOKProxyEndpoint returns the BYOK gateway endpoint for codex traffic.
-func codexBYOKProxyEndpoint() string {
-	return util.BYOKGatewayEndpoint() + "/v1"
-}
-
 // codexEndpointsFor lists endpoints a tokless-authored codex block may target.
 func codexEndpointsFor(primary string) []string {
-	byok := codexBYOKProxyEndpoint()
-	if byok == primary {
-		return []string{primary}
-	}
-	return []string{primary, byok}
+	gateway := util.BYOKGatewayEndpoint()
+	return []string{primary, gateway + "/v1", gateway}
 }
 
 // codexIsManagedEndpoint reports whether an endpoint was authored by tokless.
@@ -198,7 +192,7 @@ func stripCodexRootProviderAssignments(raw string) string {
 	lines := strings.SplitAfter(raw, "\n")
 	var out strings.Builder
 	inRoot := true
-	reHeader := regexp.MustCompile(`^[ \t]*(?:\[\[[^\]\r\n]+\]\]|\[[^\]\r\n]+\])[ \t]*(?:#.*)?\r?$`)
+	reHeader := regexp.MustCompile(`^[ \t]*(?:\[\[[^\]\r\n]+\]\]|\[[^\]\r\n]+\])[ \t]*(?:#.*)?$`)
 	reModel := regexp.MustCompile(`^[ \t]*(?:model_provider|"model_provider"|'model_provider')[ \t]*=`)
 	reURL := regexp.MustCompile(`^[ \t]*(?:openai_base_url|"openai_base_url"|'openai_base_url')[ \t]*=`)
 	for _, line := range lines {
@@ -243,8 +237,11 @@ func codexRootAssignmentLine(raw, key string) string {
 }
 
 func codexMarkedProxy(raw string) bool {
-	return strings.Count(raw, codexMarkerStart) == 1 && strings.Count(raw, codexMarkerEnd) == 1 &&
-		strings.Index(raw, codexMarkerStart) < strings.Index(raw, codexMarkerEnd)
+	start := strings.Index(raw, codexMarkerStart)
+	if start < 0 || strings.Count(raw, codexMarkerStart) != 1 {
+		return false
+	}
+	return strings.Contains(raw[start:], codexMarkerEnd)
 }
 
 // codexMarkedCurrentProxy matches a marker-wrapped section written by tokless
@@ -300,11 +297,11 @@ func codexMatchedMarkedSection(raw, endpoint string) (string, []string, bool) {
 		return "", nil, false
 	}
 	start := strings.Index(raw, codexMarkerStart)
-	end := strings.Index(raw, codexMarkerEnd) + len(codexMarkerEnd)
+	endRel := strings.Index(raw[start:], codexMarkerEnd)
+	end := start + endRel + len(codexMarkerEnd)
 	section := strings.TrimSpace(raw[start:end])
-	normalizedSection := strings.ReplaceAll(section, "\r\n", "\n")
-	extras := codexRootExtras(normalizedSection)
-	core := strings.TrimSpace(codexWithoutLines(normalizedSection, extras))
+	extras := codexRootExtras(section)
+	core := strings.TrimSpace(strings.ReplaceAll(codexWithoutLines(section, extras), "\r\n", "\n"))
 	// Legacy BYOK blocks also carried the headroom upstream override header.
 	legacyHeader := `x-headroom-base-url = "` + codexByokURLVar + `"`
 	core = strings.ReplaceAll(core, `, `+legacyHeader, "")
@@ -315,14 +312,14 @@ func codexMatchedMarkedSection(raw, endpoint string) (string, []string, bool) {
 		byok.RouteHeader = codexByokRouteVar
 	}
 	for _, ep := range codexEndpointsFor(endpoint) {
-		ok := core == strings.TrimSpace(strings.ReplaceAll(codexProxySection(ep, nil), "\r\n", "\n")) ||
-			core == strings.TrimSpace(strings.ReplaceAll(codexProxySection(ep, byok), "\r\n", "\n")) ||
-			core == strings.TrimSpace(strings.ReplaceAll(strings.Replace(
+		ok := core == strings.TrimSpace(codexProxySection(ep, nil)) ||
+			core == strings.TrimSpace(codexProxySection(ep, byok)) ||
+			core == strings.TrimSpace(strings.Replace(
 				codexProxySection(ep, nil),
 				"supports_websockets = false",
 				"supports_websockets = true",
 				1,
-			), "\r\n", "\n"))
+			))
 		if ok {
 			return section, extras, true
 		}
@@ -360,13 +357,13 @@ func codexMarkedLegacyBearerProxy(raw, endpoint string) bool {
 	if !codexMarkedProxy(raw) {
 		return false
 	}
-	rawNorm := strings.ReplaceAll(raw, "\r\n", "\n")
-	start := strings.Index(rawNorm, codexMarkerStart)
-	end := strings.Index(rawNorm, codexMarkerEnd) + len(codexMarkerEnd)
-	want := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"\r?$`).ReplaceAllString(
-		strings.TrimSpace(strings.ReplaceAll(codexProxySectionWithBearer(endpoint), "\r\n", "\n")), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
-	actual := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"\r?$`).ReplaceAllString(
-		strings.TrimSpace(rawNorm[start:end]), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
+	start := strings.Index(raw, codexMarkerStart)
+	endRel := strings.Index(raw[start:], codexMarkerEnd)
+	end := start + endRel + len(codexMarkerEnd)
+	want := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"$`).ReplaceAllString(
+		strings.TrimSpace(codexProxySectionWithBearer(endpoint)), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
+	actual := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"$`).ReplaceAllString(
+		strings.TrimSpace(raw[start:end]), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
 	return actual == want
 }
 
@@ -375,15 +372,14 @@ func codexLegacyProxy(raw, endpoint string) bool {
 	if block == "" {
 		return false
 	}
-	return strings.TrimSpace(strings.ReplaceAll(block, "\r\n", "\n")) == strings.TrimSpace(strings.ReplaceAll(util.RenderBlock(codexLegacyProxyBlock(endpoint)), "\r\n", "\n"))
+	return strings.TrimSpace(block) == strings.TrimSpace(util.RenderBlock(codexLegacyProxyBlock(endpoint)))
 }
 
 func codexProviderBlock(raw string) string {
-	rawNorm := strings.ReplaceAll(raw, "\r\n", "\n")
 	header := "[" + codexProxyProvider + "]"
 	start := -1
 	offset := 0
-	for _, line := range strings.SplitAfter(rawNorm, "\n") {
+	for _, line := range strings.SplitAfter(raw, "\n") {
 		if strings.TrimSpace(line) == header {
 			start = offset
 			break
@@ -393,7 +389,7 @@ func codexProviderBlock(raw string) string {
 	if start < 0 {
 		return ""
 	}
-	block := rawNorm[start:]
+	block := raw[start:]
 	if next := regexp.MustCompile(`(?m)^\[`).FindStringIndex(block[len(header):]); next != nil {
 		block = block[:len(header)+next[0]]
 	}
@@ -405,9 +401,17 @@ func codexUnmarkedCurrentProxy(raw, endpoint string, byok *openCodeBYOK) bool {
 	if block == "" {
 		return false
 	}
-	blockNorm := strings.TrimSpace(strings.ReplaceAll(block, "\r\n", "\n"))
-	targetNorm := strings.TrimSpace(strings.ReplaceAll(util.RenderBlock(codexProxyBlock(endpoint, byok)), "\r\n", "\n"))
-	return blockNorm == targetNorm
+	trimmed := strings.TrimSpace(block)
+	rendered := codexProxyBlock(endpoint, byok)
+	if trimmed == strings.TrimSpace(util.RenderBlock(rendered)) {
+		return true
+	}
+	if byok == nil {
+		withAuth := codexProxyBlock(endpoint, nil)
+		withAuth.Set("requires_openai_auth", true)
+		return trimmed == strings.TrimSpace(util.RenderBlock(withAuth))
+	}
+	return false
 }
 
 func codexUnmarkedLegacyBearerProxy(raw, endpoint string) bool {
@@ -415,30 +419,19 @@ func codexUnmarkedLegacyBearerProxy(raw, endpoint string) bool {
 	if block == "" {
 		return false
 	}
-	blockNorm := strings.TrimSpace(strings.ReplaceAll(block, "\r\n", "\n"))
-	want := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"\r?$`).ReplaceAllString(
-		strings.TrimSpace(strings.ReplaceAll(util.RenderBlock(codexProxyBlockWithBearer(endpoint)), "\r\n", "\n")), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
-	actual := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"\r?$`).ReplaceAllString(
-		blockNorm, `experimental_bearer_token = "__TOKLESS_BEARER__"`)
+	want := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"$`).ReplaceAllString(
+		strings.TrimSpace(util.RenderBlock(codexProxyBlockWithBearer(endpoint))), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
+	actual := regexp.MustCompile(`(?m)^experimental_bearer_token = "[^"]*"$`).ReplaceAllString(
+		strings.TrimSpace(block), `experimental_bearer_token = "__TOKLESS_BEARER__"`)
 	return actual == want
 }
 
 func codexProxyOwned(raw, endpoint string) bool {
-	return codexMarkedCurrentProxy(raw, endpoint) || codexMarkedLegacyBearerProxy(raw, endpoint) || codexLegacyProxy(raw, endpoint) || codexUnmarkedCurrentProxy(raw, endpoint, codexByokFlavor(raw)) || codexUnmarkedLegacyBearerProxy(raw, endpoint) || codexOrphanedEndMarkerProxy(raw, endpoint)
-}
-
-func codexOrphanedEndMarkerProxy(raw, endpoint string) bool {
-	if strings.Count(raw, codexMarkerStart) != 0 || strings.Count(raw, codexMarkerEnd) != 1 {
-		return false
+	if !strings.Contains(raw, codexMarkerStart) && strings.Contains(raw, codexMarkerEnd) {
+		raw = strings.ReplaceAll(raw, codexMarkerEnd+"\n", "")
+		raw = strings.ReplaceAll(raw, codexMarkerEnd, "")
 	}
-	if codexRootValue(raw, "model_provider") != "headroom" {
-		return false
-	}
-	block := codexProviderBlock(raw)
-	if block == "" || !strings.Contains(block, `name = "Headroom persistent proxy"`) {
-		return false
-	}
-	return strings.Contains(block, `base_url = "`+endpoint+`"`) || strings.Contains(block, `base_url = '`+endpoint+`'`)
+	return codexMarkedCurrentProxy(raw, endpoint) || codexMarkedLegacyBearerProxy(raw, endpoint) || codexLegacyProxy(raw, endpoint) || codexUnmarkedCurrentProxy(raw, endpoint, codexByokFlavor(raw)) || codexUnmarkedLegacyBearerProxy(raw, endpoint)
 }
 
 // codexByokFlavor reports whether an existing headroom provider block was
@@ -458,7 +451,7 @@ func codexByokFlavor(raw string) *openCodeBYOK {
 func insertCodexBlockAtRoot(content, block string) string {
 	block = strings.TrimSpace(block)
 	lines := strings.Split(content, "\n")
-	headerRe := regexp.MustCompile(`^[ \t]*(?:\[\[[^\]\r\n]+\]\]|\[[^\]\r\n]+\])[ \t]*(?:#.*)?\r?$`)
+	headerRe := regexp.MustCompile(`^[ \t]*(?:\[\[[^\]\r\n]+\]\]|\[[^\]\r\n]+\])[ \t]*(?:#.*)?$`)
 	for i, line := range lines {
 		if headerRe.MatchString(line) {
 			head := strings.Join(lines[:i], "\n")
@@ -505,10 +498,9 @@ func codexTakeoverTarget(raw string) *openCodeBYOK {
 }
 
 func codexNamedProviderBaseURL(raw, id string) string {
-	rawNorm := strings.ReplaceAll(raw, "\r\n", "\n")
 	for _, headerID := range []string{id, strconv.Quote(id), "'" + strings.ReplaceAll(id, "'", "''") + "'"} {
-		re := regexp.MustCompile(`(?m)^\[model_providers\.` + regexp.QuoteMeta(headerID) + `\][ \t]*(?:#.*)?\r?$([\s\S]*?)(?:\r?\n\[|\z)`)
-		m := re.FindStringSubmatch(rawNorm)
+		re := regexp.MustCompile(`(?m)^\[model_providers\.` + regexp.QuoteMeta(headerID) + `\][ \t]*(?:#.*)?\r?$([\s\S]*?)(?:\n\[|\z)`)
+		m := re.FindStringSubmatch(raw)
 		if m == nil {
 			continue
 		}
@@ -587,7 +579,7 @@ func byokProvidersCached() []openCodeBYOK {
 	return discoverCodexBYOK()
 }
 
-var reCodexProviderHeader = regexp.MustCompile(`(?m)^\[model_providers\.((?:"[^"]+")|(?:'(?:[^']|'')+')|[A-Za-z0-9_-]+)\][ \t]*(?:#.*)?\r?$`)
+var reCodexProviderHeader = regexp.MustCompile(`(?m)^\[model_providers\.((?:"[^"]+")|(?:'(?:[^']|'')+')|[A-Za-z0-9_-]+)\][ \t]*(?:#.*)?$`)
 
 func discoverCodexBYOK() []openCodeBYOK {
 	raw, ok := util.ReadFileSafe(util.CodexPathsResolved().Config)
@@ -601,10 +593,7 @@ func discoverCodexBYOK() []openCodeBYOK {
 			id = strings.ReplaceAll(id, "''", "'")
 		}
 		base := codexNamedProviderField(raw, match[1], "base_url")
-		if !isAbsoluteHTTP(base) || sameProxyBase(base, ProxyEndpointFor("codex")) {
-			continue
-		}
-		if sameProxyBase(base, codexBYOKProxyEndpoint()) {
+		if !isAbsoluteHTTP(base) || codexIsManagedEndpoint(strings.TrimRight(strings.ToLower(base), "/")) {
 			continue
 		}
 		envKey := codexNamedProviderField(raw, match[1], "env_key")
@@ -919,7 +908,7 @@ func configureCodexProxyLocked() (changed bool, file string) {
 		tookOver = true
 		if takeover.Protocol != "" && takeover.BaseURL != "" {
 			normalizedUpstream := stripV1Suffix(takeover.BaseURL)
-			_, routeHeader, prev, routeOK := registerBYOKRoute("codex", takeover.ID, takeover.Protocol, normalizedUpstream)
+			routeHeader, prev, routeOK := registerBYOKRoute("codex", takeover.ID, takeover.Protocol, normalizedUpstream)
 			if routeOK {
 				takeover.RouteHeader = routeHeader
 				byok = takeover
@@ -949,7 +938,7 @@ func configureCodexProxyLocked() (changed bool, file string) {
 			if route, ok := util.ReadBYOKRoute("codex:" + byok.ID); ok {
 				byok.RouteHeader = util.BYOKRouteHeader(route)
 			} else {
-				_, routeHeader, prev, routeOK := registerBYOKRoute("codex", byok.ID, byok.Protocol, stripV1Suffix(byok.BaseURL))
+				routeHeader, prev, routeOK := registerBYOKRoute("codex", byok.ID, byok.Protocol, stripV1Suffix(byok.BaseURL))
 				if !routeOK {
 					return false, p.Config
 				}
@@ -977,7 +966,7 @@ func configureCodexProxyLocked() (changed bool, file string) {
 	}
 	target := endpoint
 	if byok != nil {
-		target = codexBYOKProxyEndpoint()
+		target = byokGatewayBase(byok.BaseURL)
 	}
 	next := insertCodexBlockAtRoot(raw, codexProxySection(target, byok))
 	if len(rootExtras) > 0 {
@@ -1050,7 +1039,8 @@ func removeCodexProxyLocked() bool {
 		if codexMarkedCurrentProxy(next, endpoint) {
 			_, rootExtras, _ := codexMatchedMarkedSection(next, endpoint)
 			start := strings.Index(next, codexMarkerStart)
-			end := strings.Index(next, codexMarkerEnd) + len(codexMarkerEnd)
+			endRel := strings.Index(next[start:], codexMarkerEnd)
+			end := start + endRel + len(codexMarkerEnd)
 			replacement := ""
 			if len(rootExtras) > 0 {
 				replacement = strings.Join(rootExtras, "\n") + "\n"
@@ -1062,14 +1052,14 @@ func removeCodexProxyLocked() bool {
 	} else {
 		next = stripCodexRootProviderAssignments(next)
 		next = util.RemoveBlock(next, codexProxyProvider)
-		if strings.Count(next, codexMarkerStart) == 0 {
+		if !strings.Contains(next, codexMarkerStart) && strings.Contains(next, codexMarkerEnd) {
 			next = strings.ReplaceAll(next, codexMarkerEnd+"\n", "")
 			next = strings.ReplaceAll(next, codexMarkerEnd, "")
 		}
 	}
 	stash, stashOK := loadCodexStash()
 	if !stashOK {
-		stash = codexStash{}
+		return false
 	}
 	if stash.ProviderID != "" {
 		next = util.SetTomlTopKey(next, "model_provider", stash.ProviderID)
@@ -1121,16 +1111,13 @@ func removeCodexProxyLocked() bool {
 	return true
 }
 
-var codexSectionHeaderRe = regexp.MustCompile(`(?m)^[ \t]*\[`)
-
 func restoreCodexRootAssignmentLine(raw, key, line string) string {
-	end := len(raw)
-	if loc := codexSectionHeaderRe.FindStringIndex(raw); loc != nil {
-		end = loc[0]
-	}
-	root, rest := raw[:end], raw[end:]
 	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + regexp.QuoteMeta(key) + `|"` + regexp.QuoteMeta(key) + `"|'` + regexp.QuoteMeta(key) + `')[ \t]*=.*$`)
-	return re.ReplaceAllStringFunc(root, func(string) string { return line }) + rest
+	head, tail := raw, ""
+	if idx := regexp.MustCompile(`(?m)^[ \t]*\[`).FindStringIndex(raw); idx != nil {
+		head, tail = raw[:idx[0]], raw[idx[0]:]
+	}
+	return re.ReplaceAllString(head, line) + tail
 }
 
 func codexProxySection(endpoint string, byok *openCodeBYOK) string {
@@ -1142,19 +1129,7 @@ func codexProxySectionWithBearer(endpoint string) string {
 }
 
 func codexHasManagedHeadroomBlock(raw, endpoint string) bool {
-	if codexMarkedCurrentProxy(raw, endpoint) || codexUnmarkedCurrentProxy(raw, endpoint, codexByokFlavor(raw)) {
-		return true
-	}
-	base := codexNamedProviderBaseURL(raw, "headroom")
-	if base == "" {
-		return false
-	}
-	for _, ep := range codexEndpointsFor(endpoint) {
-		if sameProxyBase(base, ep) {
-			return true
-		}
-	}
-	return false
+	return codexMarkedCurrentProxy(raw, endpoint) || codexUnmarkedCurrentProxy(raw, endpoint, codexByokFlavor(raw))
 }
 
 func CodexProxyWired() bool {
@@ -1166,8 +1141,7 @@ func CodexProxyWired() bool {
 	if codexRootValue(raw, "model_provider") != "headroom" {
 		return false
 	}
-	openaiURL := codexRootValue(raw, "openai_base_url")
-	if openaiURL != "" && !codexIsManagedEndpoint(openaiURL) {
+	if !codexIsManagedEndpoint(codexRootValue(raw, "openai_base_url")) {
 		return false
 	}
 	return codexHasManagedHeadroomBlock(raw, endpoint)
@@ -1453,22 +1427,9 @@ func InstallCodexRtkHook() bool {
 		cnext = util.SetTomlTopKey(cnext, "approval_policy", "on-request")
 		cnext = codexAddMarker(cnext, codexApprovalPolicyMarker)
 	}
-	if v, ok := util.TomlBlockRawField(cnext, "features", "hooks"); !ok || v != "true" {
-		features := util.NewTomlBlock("features")
-		features.Set("hooks", true)
-		cnext = util.UpsertBlock(cnext, features, true)
-	}
-	if !strings.Contains(cnext, codexFeaturesHookMarker) {
-		if i := strings.Index(cnext, "[features]"); i >= 0 {
-			if j := strings.Index(cnext[i:], "hooks = true\n"); j >= 0 {
-				ins := i + j + len("hooks = true\n")
-				cnext = cnext[:ins] + codexFeaturesHookMarker + cnext[ins:]
-			} else if lineEnd := strings.IndexByte(cnext[i:], '\n'); lineEnd >= 0 {
-				lineEnd += i + 1
-				cnext = cnext[:lineEnd] + codexFeaturesHookMarker + cnext[lineEnd:]
-			}
-		}
-	}
+	features := util.NewTomlBlock("features")
+	features.Set("hooks", true)
+	cnext = codexMarkFeaturesHook(craw, util.UpsertBlock(cnext, features, true))
 	if cnext != craw {
 		if err := util.WriteFile(p.Config, cnext); err != nil {
 			return fail()
@@ -1548,9 +1509,14 @@ func RemoveCodexRtkHook() {
 				if v, ok := hooks.Get("PreToolUse"); ok {
 					if preArr, ok := v.([]interface{}); ok {
 						origCounts := codexGroupHookCounts(preArr)
-						_, _, moved, removed := codexTransformManagedGroups(preArr, codexHookMatcher, []string{"rtk-hook", "codex"}, nil)
-						if edited, wrote := codexDeleteRemovedHooksJSONC(raw, "PreToolUse", origCounts, removed); wrote {
-							_ = util.WriteFile(hooksFile, edited)
+						kept, _, moved, removed := codexTransformManagedGroups(preArr, codexHookMatcher, []string{"rtk-hook", "codex"}, nil)
+						if len(removed) > 0 {
+							if edited, wrote := codexDeleteRemovedHooksJSONC(raw, "PreToolUse", origCounts, removed); wrote {
+								_ = util.WriteFile(hooksFile, edited)
+							} else {
+								hooks.Set("PreToolUse", kept)
+								_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+							}
 							craw, _ := util.ReadFileSafe(p.Config)
 							cnext := codexRewriteHookState(craw, hooksFile, "pre_tool_use", moved, removed)
 							if cnext != craw {
@@ -1669,10 +1635,10 @@ func RemoveCodexPermissionHook() {
 			if hooks, ok := mapChild(cfg, "hooks"); ok {
 				if v, ok := hooks.Get("PermissionRequest"); ok {
 					if permArr, ok := v.([]interface{}); ok {
-						origCounts := codexGroupHookCounts(permArr)
-						_, _, moved, removed := codexTransformManagedGroups(permArr, codexPermHookMatcher, []string{"codex-perm", "codex"}, nil)
-						if edited, wrote := codexDeleteRemovedHooksJSONC(raw, "PermissionRequest", origCounts, removed); wrote {
-							_ = util.WriteFile(hooksFile, edited)
+						kept, _, moved, removed := codexTransformManagedGroups(permArr, codexPermHookMatcher, []string{"codex-perm", "codex"}, nil)
+						if len(removed) > 0 {
+							hooks.Set("PermissionRequest", kept)
+							_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
 							craw, _ := util.ReadFileSafe(p.Config)
 							cnext := codexRewriteHookState(craw, hooksFile, "permission_request", moved, removed)
 							if cnext != craw {
@@ -1810,6 +1776,26 @@ func removeCodexFeaturesHook(raw string) (string, bool) {
 const codexFeaturesHookMarker = "# tokless-managed: features.hooks\n"
 const codexApprovalPolicyMarker = "# tokless-managed: approval_policy\n"
 
+func codexMarkFeaturesHook(before, raw string) string {
+	if strings.Contains(raw, codexFeaturesHookMarker) {
+		return raw
+	}
+	if _, had := removeCodexFeaturesHook(before); had {
+		return raw // the user already enabled hooks
+	}
+	if i := strings.Index(raw, "[features]"); i >= 0 {
+		if j := strings.Index(raw[i:], "hooks = true\n"); j >= 0 {
+			ins := i + j + len("hooks = true\n")
+			return raw[:ins] + codexFeaturesHookMarker + raw[ins:]
+		}
+		if lineEnd := strings.IndexByte(raw[i:], '\n'); lineEnd >= 0 {
+			lineEnd += i + 1
+			return raw[:lineEnd] + codexFeaturesHookMarker + raw[lineEnd:]
+		}
+	}
+	return raw
+}
+
 func codexAddMarker(raw, marker string) string {
 	if strings.Contains(raw, marker) {
 		return raw
@@ -1852,7 +1838,7 @@ func codexCleanupOrphanedConfig() {
 // codexHasAnyToklessHook reports whether any tokless-managed hook group
 // is still present in hooks.json.
 func codexHasAnyToklessHook() bool {
-	return HasCodexRtkHook() || HasCodexPermissionHook()
+	return HasCodexRtkHook() || HasCodexPermissionHook() || HasCodexProjectmemHook()
 }
 
 // mapChild fetches an OrderedMap child by key.
@@ -1909,4 +1895,180 @@ func Register() {
 	core.RegisterAgent(zcode)
 	core.RegisterAgent(dsh)
 	core.RegisterAgent(amp)
+}
+
+// --- projectmem SessionStart hook ---
+
+const codexProjectmemHookTimeout = 15
+
+func codexProjectmemHookCommand() string {
+	return toklessCommand("projectmem-hook", "claude")
+}
+
+// codexProjectmemHookTrustHash reproduces Codex's trust hash for a matcher-less SessionStart group.
+func codexProjectmemHookTrustHash(command string) string {
+	handler := map[string]interface{}{
+		"async":   false,
+		"command": command,
+		"timeout": codexProjectmemHookTimeout,
+		"type":    "command",
+	}
+	identity := map[string]interface{}{
+		"event_name": "session_start",
+		"hooks":      []interface{}{handler},
+	}
+	b, _ := json.Marshal(identity)
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func codexProjectmemGroup(command string) *util.OrderedMap {
+	hook := util.NewOrderedMap()
+	hook.Set("type", "command")
+	hook.Set("command", command)
+	hook.Set("timeout", codexProjectmemHookTimeout)
+	group := util.NewOrderedMap()
+	group.Set("hooks", []interface{}{hook})
+	return group
+}
+
+// InstallCodexProjectmemHook merges a projectmem SessionStart group and pre-seeds its trust entry.
+func InstallCodexProjectmemHook() bool {
+	p := util.CodexPathsResolved()
+	if err := util.EnsureDir(p.Dir); err != nil {
+		return false
+	}
+	command := codexProjectmemHookCommand()
+	if command == "" {
+		return false
+	}
+	hooksFile := codexHooksFile()
+	raw, ok := util.ReadFileSafe(hooksFile)
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		if ok && strings.TrimSpace(raw) != "" {
+			return false
+		}
+		cfg = util.NewOrderedMap()
+	}
+	hooks, ok := mapChild(cfg, "hooks")
+	if !ok {
+		if _, exists := cfg.Get("hooks"); exists {
+			return false
+		}
+		hooks = util.NewOrderedMap()
+		cfg.Set("hooks", hooks)
+	}
+	var arr []interface{}
+	if v, ok := hooks.Get("SessionStart"); ok {
+		var valid bool
+		if arr, valid = v.([]interface{}); !valid {
+			return false
+		}
+	}
+	arr, pos, moved, removed := codexTransformManagedGroups(arr, "", []string{"projectmem-hook", "claude"}, codexProjectmemGroup(command))
+	hooks.Set("SessionStart", arr)
+	if next := util.StringifyJSON(cfg); next != raw {
+		if err := util.WriteFile(hooksFile, next); err != nil {
+			return false
+		}
+	}
+	craw, _ := util.ReadFileSafe(p.Config)
+	craw = sweepStaleHookStateEntries(craw)
+	craw = codexRewriteHookState(craw, hooksFile, "session_start", moved, removed)
+	key := hooksFile + ":session_start:" + strconv.Itoa(pos.group) + ":" + strconv.Itoa(pos.hook)
+	block := util.NewTomlBlock(codexHookStateHeader(key))
+	block.Set("trusted_hash", codexProjectmemHookTrustHash(command))
+	cnext := util.UpsertBlock(craw, block, false)
+	features := util.NewTomlBlock("features")
+	features.Set("hooks", true)
+	cnext = codexMarkFeaturesHook(craw, util.UpsertBlock(cnext, features, true))
+	if cnext != craw {
+		if err := util.WriteFile(p.Config, cnext); err != nil {
+			return false
+		}
+	}
+	return HasCodexProjectmemHook()
+}
+
+// RemoveCodexProjectmemHook removes the SessionStart group and its trust entry.
+func RemoveCodexProjectmemHook() {
+	p := util.CodexPathsResolved()
+	hooksFile := codexHooksFile()
+	raw, ok := util.ReadFileSafe(hooksFile)
+	if !ok {
+		return
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return
+	}
+	hooks, ok := mapChild(cfg, "hooks")
+	if !ok {
+		return
+	}
+	v, ok := hooks.Get("SessionStart")
+	if !ok {
+		return
+	}
+	arr, ok := v.([]interface{})
+	if !ok {
+		return
+	}
+	kept, _, moved, removed := codexTransformManagedGroups(arr, "", []string{"projectmem-hook", "claude"}, nil)
+	if len(removed) == 0 {
+		return
+	}
+	if len(kept) == 0 {
+		hooks.Delete("SessionStart")
+	} else {
+		hooks.Set("SessionStart", kept)
+	}
+	_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+	craw, _ := util.ReadFileSafe(p.Config)
+	if cnext := codexRewriteHookState(craw, hooksFile, "session_start", moved, removed); cnext != craw {
+		_ = util.WriteFile(p.Config, cnext)
+	}
+	codexCleanupOrphanedConfig()
+}
+
+// HasCodexProjectmemHook reports whether the SessionStart hook and its trust entry are present.
+func HasCodexProjectmemHook() bool {
+	raw, ok := util.ReadFileSafe(codexHooksFile())
+	if !ok {
+		return false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	hooks, ok := mapChild(cfg, "hooks")
+	if !ok {
+		return false
+	}
+	v, _ := hooks.Get("SessionStart")
+	arr, _ := v.([]interface{})
+	for gi, g := range arr {
+		gm, ok := g.(*util.OrderedMap)
+		if !ok {
+			continue
+		}
+		hv, _ := gm.Get("hooks")
+		hs, _ := hv.([]interface{})
+		for hi, h := range hs {
+			hm, ok := h.(*util.OrderedMap)
+			if !ok {
+				continue
+			}
+			c, _ := hm.Get("command")
+			cmd, _ := c.(string)
+			if !toklessManagedCommand(cmd, "projectmem-hook", "claude") {
+				continue
+			}
+			craw, _ := util.ReadFileSafe(util.CodexPathsResolved().Config)
+			key := codexHooksFile() + ":session_start:" + strconv.Itoa(gi) + ":" + strconv.Itoa(hi)
+			return strings.Contains(craw, "["+codexHookStateHeader(key)+"]")
+		}
+	}
+	return false
 }

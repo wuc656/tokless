@@ -972,13 +972,17 @@ func StartProxy() error {
 	if staleAllowlist {
 		util.L.Sub("headroom proxy allowlist updated — restarting proxy")
 	}
-	if applyCloudCodePatch() || staleCloudCode || staleAllowlist {
+	staleVersion := (proxyOwnedProcessLive() || proxySupervisedArgsMatch(port)) && proxyRuntimeOutdated()
+	if staleVersion {
+		util.L.Sub("headroom proxy running under older tokless version — restarting proxy")
+	}
+	if applyCloudCodePatch() || staleCloudCode || staleAllowlist || staleVersion {
 		if err := stopProxySupervisorForPatch(); err != nil {
 			return errors.Join(fmt.Errorf("stop proxy supervisor for restart: %w", err), clearProxyStopRequest())
 		}
 		// The supervisor may already have stopped the proxy; its record still
 		// holds the old allowlist and must go too.
-		if staleAllowlist || proxyOwnedProcessLive() || ProxyRunning() {
+		if staleAllowlist || staleVersion || proxyOwnedProcessLive() || ProxyRunning() {
 			if err := stopHeadroomDaemonForHandoff(); err != nil {
 				return errors.Join(fmt.Errorf("restart proxy: %w", err), clearProxyStopRequest())
 			}
@@ -1150,6 +1154,21 @@ func verifyIdentityWithRetry(pid int, bin string, args []string) (processIdentit
 	return processIdentityInfo{}, fmt.Errorf("headroom proxy identity could not be verified: %w", lastErr)
 }
 
+// proxyRuntimeOutdated reports whether the persisted proxy runtime was recorded
+// by an older tokless version than the current binary.
+func proxyRuntimeOutdated() bool {
+	st, ok := util.ReadProxyRuntime()
+	return ok && st.ToklessVersion != "" && !util.SemverGte(st.ToklessVersion, util.ToklessVersion())
+}
+
+// RestartOutdatedProxy moves a running owned proxy onto this tokless version.
+func RestartOutdatedProxy() error {
+	if !proxyOwnedProcessLive() || !proxyRuntimeOutdated() {
+		return nil
+	}
+	return StartProxy()
+}
+
 // persistProxyRuntime saves the effective daemon runtime (port + upstreams +
 // selected provider) so a later `tokless proxy` invocation reproduces the same
 // setup without requiring the original env vars.
@@ -1157,11 +1176,12 @@ func persistProxyRuntime(port int) error {
 	anthropic, openai := realUpstreamURLs()
 	gemini, cloudcode := ProxyUpstreamGeminiURLs()
 	p := util.ProxyRuntime{
-		Port:         port,
-		AnthropicURL: anthropic,
-		OpenAIURL:    openai,
-		GeminiURL:    gemini,
-		CloudCodeURL: cloudcode,
+		Port:           port,
+		AnthropicURL:   anthropic,
+		OpenAIURL:      openai,
+		GeminiURL:      gemini,
+		CloudCodeURL:   cloudcode,
+		ToklessVersion: util.ToklessVersion(),
 	}
 	if v, set := os.LookupEnv(providerEnvVar()); set {
 		p.Provider = strings.TrimSpace(v)

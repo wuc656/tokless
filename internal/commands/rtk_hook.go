@@ -133,6 +133,7 @@ func runRtkRewriteBinary(cmdLine string) (string, bool) {
 func runRtkRewriteBinaryWithBin(cmdLine string) (string, bool, string) {
 	runRewrite := func(bin string) (string, bool, bool) {
 		cmd := exec.Command(bin, "rewrite", cmdLine)
+		cmd.WaitDelay = time.Second
 		util.PrepareSysProcAttr(cmd, true)
 		var stdout bytes.Buffer
 		cmd.Stdout = &stdout
@@ -610,7 +611,12 @@ func RunRtkHook() int {
 
 	finalCmd := cmdLine
 	if newCmd, changed, resolvedBin := rtkRewriteWithBin(cmdLine); changed {
-		finalCmd = qualifyRtkForShell(newCmd, util.IsWin, resolvedBin)
+		candidate := qualifyRtkForShell(newCmd, util.IsWin, resolvedBin)
+		// Preserve prompt-free read-only commands when rtk is not on PATH so
+		// Antigravity IDE does not prompt for approval on an absolute-path wrapper.
+		if candidate == newCmd || !kimiMayApprove(cmdLine) {
+			finalCmd = candidate
+		}
 	}
 	if finalCmd == cmdLine && !commandUsesRtk(cmdLine) {
 		return 0

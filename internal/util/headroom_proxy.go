@@ -15,12 +15,13 @@ const headroomProxyDefaultPort = 8787
 // URLs) so `tokless proxy up` reproduces the same daemon the checks and agents
 // were last wired to, even in a shell with no tokless env vars set.
 type ProxyRuntime struct {
-	Port         int    `json:"port"`
-	AnthropicURL string `json:"anthropic_api_url"`
-	OpenAIURL    string `json:"openai_api_url"`
-	GeminiURL    string `json:"gemini_api_url"`
-	CloudCodeURL string `json:"cloudcode_api_url"`
-	Provider     string `json:"provider"`
+	Port           int    `json:"port"`
+	AnthropicURL   string `json:"anthropic_api_url"`
+	OpenAIURL      string `json:"openai_api_url"`
+	GeminiURL      string `json:"gemini_api_url"`
+	CloudCodeURL   string `json:"cloudcode_api_url"`
+	Provider       string `json:"provider"`
+	ToklessVersion string `json:"tokless_version,omitempty"`
 }
 
 func headroomProxyRuntimeFile() string {

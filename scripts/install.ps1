@@ -73,7 +73,9 @@ if ($selfUpdatePath) {
 
 New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 if ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1) {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $proto = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try { $proto = $proto -bor [Net.SecurityProtocolType]::Tls13 } catch {}
+    [Net.ServicePointManager]::SecurityProtocol = $proto
 }
 
 # Resolve "latest" to a concrete tag once, then fetch the binary and
@@ -93,7 +95,7 @@ try {
         # PowerShell 7: HttpResponseMessage.
         $finalUri = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
     }
-    if ($finalUri -match '/releases/tag/([^/]+)$') { $tag = $Matches[1] }
+    if ($finalUri -match '^https://github\.com/.+/releases/tag/([^/]+)$') { $tag = $Matches[1] }
 } catch {}
 if ($tag -notmatch '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
     throw "Could not resolve latest release. See https://github.com/$Owner/$Repo/releases"
@@ -142,7 +144,7 @@ $tmpHash = ""
 try { $tmpHash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash } catch {}
 $expected = ""
 try {
-    $resp = Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing
+    $resp = Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing -TimeoutSec 60
     $sums = if ($resp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
     foreach ($line in ($sums -split "`n")) {
         $parts = $line.Trim() -split '\s+'
@@ -203,8 +205,10 @@ $wUrl   = "$base/$wAsset"
 $wDest  = Join-Path $destDir "toklessw.exe"
 $wTmp   = "$wDest.download"
 $wOld   = "$wDest.old"
+$wMoved = $false
 try {
     Remove-Item -LiteralPath $wTmp -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $destDir -Filter "toklessw.exe.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     Invoke-WebRequest -Uri $wUrl -OutFile $wTmp -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
     if ($sums) {
         $wLine = ($sums -split "`n") | Where-Object { $_.Trim() -match "\s+\*?$([regex]::Escape($wAsset))$" } | Select-Object -First 1
@@ -214,13 +218,18 @@ try {
         if ($wActual -ne $wExpected) { throw "SHA256 mismatch for $wAsset" }
     }
     if (Test-Path -LiteralPath $wDest) {
-        Remove-Item -LiteralPath $wOld -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $wOld) { $wOld = "$wDest.old.$PID" }
-        Move-Item -LiteralPath $wDest -Destination $wOld -Force -ErrorAction SilentlyContinue
+        Move-Item -LiteralPath $wDest -Destination $wOld -Force
+        $wMoved = $true
     }
     Move-Item -LiteralPath $wTmp -Destination $wDest -Force
     Remove-Item -LiteralPath $wOld -Force -ErrorAction SilentlyContinue
 } catch {
+    if ($wMoved -and -not (Test-Path -LiteralPath $wDest)) {
+        if (-not (Restore-Previous $wDest $wOld)) {
+            Write-Host "Previous toklessw.exe is still at ${wOld}." -ForegroundColor Yellow
+        }
+    }
     Remove-Item -LiteralPath $wTmp -Force -ErrorAction SilentlyContinue
     Write-Host "Warning: failed to install ${wAsset}: $_" -ForegroundColor Yellow
 }

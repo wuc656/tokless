@@ -1626,7 +1626,7 @@ func TestRunRtkHookAgyQualifiesWhenRtkOffPath(t *testing.T) {
 	rtkWhich = func(string) string { return "" }
 	rtkResolveBin = func() string { return `C:\Users\u\.local\bin\rtk.exe` }
 
-	out := runRtkHookInput(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`, RunRtkHook)
+	out := runRtkHookInput(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"go test ./..."}}}`, RunRtkHook)
 	var resp struct {
 		Overwrite map[string]any `json:"overwrite"`
 	}
@@ -1793,5 +1793,37 @@ func TestRunRtkHookSingleResolveBinOffPath(t *testing.T) {
 	_ = qualifyRtkForShell(out, true, bin)
 	if resolveCalls != 1 {
 		t.Fatalf("rtkResolveBin calls = %d, want 1", resolveCalls)
+	}
+}
+
+func TestRunRtkHookPreservesReadOnlyPromptsWhenNotOnPath(t *testing.T) {
+	origWhich, origResolve, origDirect := rtkWhich, rtkResolveBin, rtkRewriteDirect
+	t.Cleanup(func() {
+		rtkWhich, rtkResolveBin, rtkRewriteDirect = origWhich, origResolve, origDirect
+	})
+
+	rtkBin := filepath.Join(t.TempDir(), "rtk.exe")
+	rtkResolveBin = func() string { return rtkBin }
+	rtkRewriteDirect = func(cmd string) (string, bool) {
+		return "rtk " + cmd, true
+	}
+
+	// Not on PATH: read-only command should skip absolute-path qualification.
+	rtkWhich = func(string) string { return "" }
+	if out := runRtkHookInput(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`, RunRtkHook); out != "" {
+		t.Fatalf("want passthrough for read-only git status when rtk not on PATH, got %q", out)
+	}
+
+	// Not on PATH: non-read-only command should still rewrite with qualified path.
+	out := runRtkHookInput(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"go test ./..."}}}`, RunRtkHook)
+	if !strings.Contains(out, "rtk") || !strings.Contains(out, "go test ./...") {
+		t.Fatalf("want rewritten go test command when rtk not on PATH, got %q", out)
+	}
+
+	// On PATH: read-only command should rewrite cleanly without absolute path.
+	rtkWhich = func(string) string { return rtkBin }
+	out = runRtkHookInput(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`, RunRtkHook)
+	if !strings.Contains(out, `"CommandLine":"rtk git status"`) {
+		t.Fatalf("want bare rtk git status when rtk is on PATH, got %q", out)
 	}
 }

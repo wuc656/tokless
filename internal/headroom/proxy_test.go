@@ -2570,3 +2570,37 @@ func TestHeadroomThreadLimitDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyRuntimeOutdated(t *testing.T) {
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	oldVersion := util.Version
+	util.Version = "1.0.65"
+	t.Cleanup(func() { util.Version = oldVersion })
+	isolateProxyOps(t)
+
+	if proxyRuntimeOutdated() {
+		t.Fatal("missing runtime should not be outdated")
+	}
+	save := func(ver string) {
+		if err := util.SaveHeadroomProxyRuntime(util.ProxyRuntime{Port: 8787, ToklessVersion: ver}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("")
+	if proxyRuntimeOutdated() {
+		t.Fatal("empty tokless_version should not be outdated")
+	}
+	save("0.0.1")
+	if !proxyRuntimeOutdated() {
+		t.Fatalf("version 0.0.1 should be outdated vs %s", util.ToklessVersion())
+	}
+	save(util.ToklessVersion())
+	if proxyRuntimeOutdated() {
+		t.Fatalf("current version %s should not be outdated", util.ToklessVersion())
+	}
+	save("999.0.0")
+	if proxyRuntimeOutdated() {
+		t.Fatalf("newer version 999.0.0 should not be outdated vs %s", util.ToklessVersion())
+	}
+}

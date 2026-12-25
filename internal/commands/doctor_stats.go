@@ -330,7 +330,7 @@ func toolStatsBinary(tool string) string {
 }
 
 func doctorToolStats(projectDir string, isProject bool) map[string][]string {
-	tools := []string{"headroom", "projectmem", "rtk", "codegraph", "context-mode"}
+	tools := []string{"headroom", "rtk", "codegraph", "context-mode"}
 	results := make([][]string, len(tools))
 	var wg sync.WaitGroup
 	for i, tool := range tools {
@@ -365,8 +365,6 @@ func doctorOneToolStats(tool, projectDir string, isProject bool) []string {
 	switch tool {
 	case "headroom":
 		return headroomStatsSummary()
-	case "projectmem":
-		args = []string{"stats", "--format", "json"}
 	case "rtk":
 		args = []string{"gain"}
 	case "codegraph":
@@ -374,6 +372,13 @@ func doctorOneToolStats(tool, projectDir string, isProject bool) []string {
 			return nil
 		}
 		args = []string{"status", "--json", projectDir}
+		if util.IsWin {
+			lower := strings.ToLower(bin)
+			if strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat") {
+				args = append([]string{"/c", bin}, args...)
+				bin = "cmd"
+			}
+		}
 	}
 	out, err := runDoctorCommand(bin, args...)
 	if err != nil {

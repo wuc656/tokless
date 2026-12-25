@@ -1128,3 +1128,107 @@ func TestRunProxyUpSkipsCopilotOtherErrorInMultiAgentMode(t *testing.T) {
 		t.Fatalf("expected warning with error summary in logs, got: %q", logs)
 	}
 }
+
+func TestRunProxyUpDefaultScanSkipsConflictingAgentWithoutRollback(t *testing.T) {
+	proxyCmdTestHome(t)
+	oldRunning, oldStart, oldStop := proxyRunning, startProxy, stopProxy
+	oldConfigure, oldRemove, oldWired := configureProxyAgent, removeProxyAgent, proxyAgentWired
+	oldEnable, oldAuto := enableProxyAutostart, proxyAutostartEnabled
+	t.Cleanup(func() {
+		proxyRunning, startProxy, stopProxy = oldRunning, oldStart, oldStop
+		configureProxyAgent, removeProxyAgent, proxyAgentWired = oldConfigure, oldRemove, oldWired
+		enableProxyAutostart, proxyAutostartEnabled = oldEnable, oldAuto
+	})
+	running := false
+	stopped := false
+	wired := map[string]bool{}
+	proxyRunning = func() bool { return running }
+	startProxy = func() error { running = true; return nil }
+	stopProxy = func() error { stopped = true; running = false; return nil }
+	enableProxyAutostart = func() error { return nil }
+	proxyAutostartEnabled = func() bool { return true }
+	configureProxyAgent = func(id string) bool {
+		if id == "claude" {
+			return false
+		}
+		wired[id] = true
+		return true
+	}
+	removeProxyAgent = func(id string) bool { delete(wired, id); return true }
+	proxyAgentWired = func(id string) bool { return wired[id] }
+
+	var code int
+	logs, err := util.CaptureLogs(func() error {
+		code = RunProxyUp(InitOptions{})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 {
+		t.Fatalf("RunProxyUp() exit = %d, want 0; logs: %s", code, logs)
+	}
+	if stopped {
+		t.Fatalf("stopProxy must not run on default-scan agent conflict; logs: %s", logs)
+	}
+	if !wired["codex"] {
+		t.Fatalf("codex should stay wired after claude conflict skip; wired=%v", wired)
+	}
+	if !strings.Contains(logs, "claude: skipped") {
+		t.Fatalf("expected claude skip warning in logs, got: %q", logs)
+	}
+}
+
+func TestRunProxyUpSkipsGrokDaemonFailureInMultiAgentMode(t *testing.T) {
+	proxyCmdTestHome(t)
+	grokHome := t.TempDir()
+	t.Setenv("GROK_HOME", grokHome)
+	if err := os.WriteFile(filepath.Join(grokHome, "config.toml"), []byte("[models]\ndefault = \"grok-4.6\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldRunning, oldStart, oldStop := proxyRunning, startProxy, stopProxy
+	oldGrokRunning, oldStartGrok, oldStopGrok := grokProxyRunning, startGrokProxy, stopGrokProxy
+	oldEnable, oldAuto := enableProxyAutostart, proxyAutostartEnabled
+	oldConfigure, oldRemove, oldWired := configureProxyAgent, removeProxyAgent, proxyAgentWired
+	t.Cleanup(func() {
+		proxyRunning, startProxy, stopProxy = oldRunning, oldStart, oldStop
+		grokProxyRunning, startGrokProxy, stopGrokProxy = oldGrokRunning, oldStartGrok, oldStopGrok
+		enableProxyAutostart, proxyAutostartEnabled = oldEnable, oldAuto
+		configureProxyAgent, removeProxyAgent, proxyAgentWired = oldConfigure, oldRemove, oldWired
+	})
+	running := false
+	stopped := false
+	wired := map[string]bool{}
+	proxyRunning = func() bool { return running }
+	startProxy = func() error { running = true; return nil }
+	stopProxy = func() error { stopped = true; running = false; return nil }
+	grokProxyRunning = func() bool { return false }
+	startGrokProxy = func() error { return fmt.Errorf("grok oauth bind failed") }
+	stopGrokProxy = func() error { return nil }
+	enableProxyAutostart = func() error { return nil }
+	proxyAutostartEnabled = func() bool { return true }
+	configureProxyAgent = func(id string) bool { wired[id] = true; return true }
+	removeProxyAgent = func(id string) bool { delete(wired, id); return true }
+	proxyAgentWired = func(id string) bool { return wired[id] }
+
+	var code int
+	logs, err := util.CaptureLogs(func() error {
+		code = RunProxyUp(InitOptions{Agents: []string{"grok", "codex"}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 {
+		t.Fatalf("RunProxyUp(grok,codex) exit = %d, want 0; logs: %s", code, logs)
+	}
+	if stopped {
+		t.Fatalf("stopProxy must not run on multi-agent grok daemon failure; logs: %s", logs)
+	}
+	if !wired["codex"] {
+		t.Fatalf("codex should stay wired after grok daemon failure; wired=%v", wired)
+	}
+	if !strings.Contains(logs, "grok OAuth proxy skipped (grok oauth bind failed)") {
+		t.Fatalf("expected grok skip warning in logs, got: %q", logs)
+	}
+}

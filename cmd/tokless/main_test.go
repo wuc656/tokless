@@ -1,11 +1,14 @@
 package main
 
 import (
+	"net"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	headroompkg "github.com/HoangP8/tokless/internal/headroom"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -143,6 +146,7 @@ func TestRtkHookAgyTriggersSessionBootWithoutRegistry(t *testing.T) {
 		ensureSessionBoot = origSync
 		registerAgents = origRegAgents
 		registerTools = origRegTools
+		util.SetLogStderr(false)
 	})
 	registerAgents = func() { t.Fatal("unexpected registerAgents on rtk-hook agy") }
 	registerTools = func() { t.Fatal("unexpected registerTools on rtk-hook agy") }
@@ -165,5 +169,50 @@ func TestRtkHookAgyTriggersSessionBootWithoutRegistry(t *testing.T) {
 	}
 	if asyncCalls != 1 {
 		t.Fatalf("ensureSessionBootAsync calls = %d, want 1", asyncCalls)
+	}
+	// Verify stdout stays clean after fast-path hook dispatch sets logs to stderr.
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	util.L.Info("must-go-to-stderr")
+	_ = w.Close()
+	os.Stdout = origStdout
+	buf := make([]byte, 128)
+	n, _ := r.Read(buf)
+	_ = r.Close()
+	if n != 0 {
+		t.Fatalf("expected stdout empty after fast-path SetLogStderr(true), got %q", string(buf[:n]))
+	}
+}
+
+func TestProxyStackHealthyChecksBYOKGatewayWhenConfigured(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("TOKLESS_HEADROOM_PROXY_PORT", "18887")
+	t.Setenv("TOKLESS_BYOK_GATEWAY_PORT", "18888")
+
+	mainAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(headroompkg.ProxyPort()))
+	byokAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(util.BYOKGatewayPort()))
+
+	// No BYOK routes: only main proxy port checked.
+	if !proxyStackHealthy(func(addr string) bool { return addr == mainAddr }) {
+		t.Fatal("expected healthy when only main proxy is up and no BYOK routes exist")
+	}
+
+	// Write a valid BYOK route file so BYOKRoutesConfigured() returns true.
+	if err := headroompkg.SaveBYOKRoutes([]headroompkg.BYOKRoute{
+		{ID: "codex:test", Token: "tok12345", Protocol: "openai-chat", Upstream: "https://api.example.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if proxyStackHealthy(func(addr string) bool { return addr == mainAddr }) {
+		t.Fatal("expected unhealthy when BYOK routes exist but gateway port is down")
+	}
+	if !proxyStackHealthy(func(addr string) bool { return addr == mainAddr || addr == byokAddr }) {
+		t.Fatal("expected healthy when both main proxy and BYOK gateway are up")
 	}
 }

@@ -72,6 +72,7 @@ func RunProxyWatchdog() error {
 	}
 	shortRuns := 0
 	for {
+		_ = ensureBYOKGatewayIfNeeded()
 		started := time.Now()
 		ran, err := runHeadroomSupervised(bin, proxyArgsFromRuntime(proxyPortFromRuntime()))
 		requested, statErr := proxyStopRequested()

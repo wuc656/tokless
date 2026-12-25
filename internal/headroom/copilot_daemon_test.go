@@ -489,3 +489,29 @@ func TestCopilotRollbackKillsReexecShapedProcess(t *testing.T) {
 		t.Fatal("rollback did not kill the re-exec shaped copilot proxy")
 	}
 }
+
+func TestEnsureCopilotProxyUpUnwiresVSCodeOnMissingAuth(t *testing.T) {
+	isolateCopilotProxyOps(t)
+	oldWired, oldLock, oldRemove := copilotVSCodeWired, acquireCopilotLifecycleLock, removeCopilotVSCodeProxy
+	t.Cleanup(func() {
+		copilotVSCodeWired, acquireCopilotLifecycleLock, removeCopilotVSCodeProxy = oldWired, oldLock, oldRemove
+	})
+	bin := util.HeadroomBin()
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("headroom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copilotVSCodeWired = func() bool { return true }
+	acquireCopilotLifecycleLock = func() (func(), error) { return func() {}, nil }
+	removed := false
+	removeCopilotVSCodeProxy = func() (bool, error) { removed = true; return true, nil }
+	proxySpawn = func(cmd *exec.Cmd) error {
+		return errors.New("missing bearer token — run `headroom copilot-auth login`")
+	}
+	EnsureCopilotProxyUp()
+	if !removed {
+		t.Fatal("EnsureCopilotProxyUp must unwire VS Code proxy on missing Copilot auth")
+	}
+}

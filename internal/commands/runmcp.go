@@ -59,6 +59,7 @@ command:
 	if len(argv) == 0 {
 		return 1
 	}
+	util.SetLogStderr(true)
 	util.EnsureProcessPath()
 	if contextMode {
 		argv = resolveContextModeArgv(argv, agent, ctxAgent, workspace)
@@ -117,11 +118,13 @@ command:
 		return 1
 	}
 	startProxy := ensureProxyUp
-	background = append(background, func() {
-		if err := ensureProxyForAgent(agent, startProxy); err != nil {
-			util.L.Err("headroom proxy: " + err.Error())
-		}
-	})
+	if os.Getenv("TOKLESS_DOCTOR_PROBE") != "1" {
+		background = append(background, func() {
+			if err := ensureProxyForAgent(agent, startProxy); err != nil {
+				util.L.Err("headroom proxy: " + err.Error())
+			}
+		})
+	}
 	env := os.Environ()
 	var afterStart func()
 	if len(background) > 0 {

@@ -111,3 +111,40 @@ func TestAntigravityIDEProxyAdoptsStaleOwnedEndpoint(t *testing.T) {
 		t.Fatalf("stale endpoint not removed cleanly:\n%s", raw)
 	}
 }
+
+func TestConfigureAntigravityIDEPreservesJSONCCommentsOnPortChange(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("TOKLESS_HEADROOM_PROXY_PORT", "8787")
+
+	settings := antigravityIDESettingsCandidates()[0]
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldURL := antigravityURL()
+	original := "{\n  // user comment\n  \"jetski.cloudCodeUrl\": \"" + oldURL + "\",\n  \"editor.fontSize\": 14\n}\n"
+	if err := os.WriteFile(settings, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAntigravityProxyState(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKLESS_HEADROOM_PROXY_PORT", "9999")
+	changed, err := configureAntigravityIDE()
+	if err != nil || !changed {
+		t.Fatalf("configureAntigravityIDE = %v, %v; want true, nil", changed, err)
+	}
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "// user comment") {
+		t.Fatalf("JSONC comment lost on port change:\n%s", raw)
+	}
+	if !strings.Contains(string(raw), "http://127.0.0.1:9999") {
+		t.Fatalf("URL not updated to port 9999:\n%s", raw)
+	}
+}

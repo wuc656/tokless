@@ -485,6 +485,9 @@ func RunProxyForeground() error {
 			return fmt.Errorf("headroom proxy runtime record: %w", err)
 		}
 	}
+	if err := ensureBYOKGatewayIfNeeded(); err != nil {
+		util.L.Warn("BYOK gateway start: " + err.Error())
+	}
 	if err := runHeadroomForeground(bin, args); err != nil {
 		return errors.Join(err, clearProxyRuntime())
 	}

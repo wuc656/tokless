@@ -329,6 +329,31 @@ func copilotCommandEnv() map[string]string {
 	return env
 }
 
+func applyCopilotHeadroomEnvDefaults(env map[string]string) {
+	defaults := [][2]string{
+		{"OPENBLAS_NUM_THREADS", "1"},
+		{"OMP_NUM_THREADS", "1"},
+		{"HEADROOM_BEACON", "off"},
+		{"HEADROOM_UPDATE_CHECK", "off"},
+		{"DO_NOT_TRACK", "1"},
+		{"HEADROOM_ML_STAGE_DEADLINE_SECONDS", "2"},
+		{"HEADROOM_COMPRESSION_DEADLINE_MS", "4000"},
+		{"HEADROOM_DETECT_BACKEND", "rust"},
+	}
+	for _, kv := range defaults {
+		found := false
+		for k := range env {
+			if strings.EqualFold(k, kv[0]) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			env[kv[0]] = kv[1]
+		}
+	}
+}
+
 func envList(env map[string]string) []string {
 	out := make([]string, 0, len(env))
 	for key, value := range env {
@@ -485,6 +510,7 @@ func RunCopilotCLI(args []string) int {
 	wrapArgs = append(wrapArgs, "--")
 	wrapArgs = append(wrapArgs, args...)
 
+	applyCopilotHeadroomEnvDefaults(env)
 	cmd := exec.Command(headroom, wrapArgs...)
 	cmd.Env = envList(env)
 	cmd.Stdin = os.Stdin

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -493,5 +494,58 @@ func TestHeadroomWireRefusesWhenBinMissing(t *testing.T) {
 	settings := util.ClaudeCodePaths().Settings
 	if _, exists := util.ReadFileSafe(settings); exists {
 		t.Fatal("config written despite missing headroom bin")
+	}
+}
+
+func TestHeadroomWireCopilotUnwiresVSCodeWhenDaemonFails(t *testing.T) {
+	home := setupHeadroomHome(t)
+	realBin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(realBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copilotName, copilotBody := "copilot", "#!/bin/sh\n"
+	if util.IsWin {
+		copilotName, copilotBody = "copilot.bat", "@echo off\r\nexit /b 0\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(realBin, copilotName), []byte(copilotBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", realBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ext := filepath.Join(home, "extensions")
+	if err := os.MkdirAll(filepath.Join(ext, "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VSCODE_EXTENSIONS", ext)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	settingsDir := filepath.Join(home, ".config", "Code", "User")
+	if util.IsWin {
+		settingsDir = filepath.Join(home, "AppData", "Roaming", "Code", "User")
+	}
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origCheck, origStart, origRunning := checkCopilotVSCodeDaemon, startCopilotProxyInWire, copilotProxyRunningInWire
+	t.Cleanup(func() {
+		checkCopilotVSCodeDaemon, startCopilotProxyInWire, copilotProxyRunningInWire = origCheck, origStart, origRunning
+	})
+	checkCopilotVSCodeDaemon = func() bool { return true }
+	copilotProxyRunningInWire = func() bool { return false }
+	startCopilotProxyInWire = func() error {
+		return errors.New("missing bearer token — run `headroom copilot-auth login`")
+	}
+
+	ok, err := headroom.WireFor["copilot"](core.RunOpts{})
+	if err != nil || !ok {
+		t.Fatalf("WireFor[copilot] = %v, %v; want true, nil on degraded skip", ok, err)
+	}
+	if agents.CopilotVSCodeProxyWired() {
+		t.Fatal("Copilot VS Code proxy must be unwired when daemon fails to start")
+	}
+	if !agents.CopilotCLIProxyWired() {
+		t.Fatal("Copilot CLI shim should remain wired")
 	}
 }

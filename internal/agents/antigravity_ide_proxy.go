@@ -112,8 +112,21 @@ func configureAntigravityIDE() (bool, error) {
 			adopted = true
 		}
 		if old != antigravityURL() {
-			cfg.Set(antigravityIDEEndpointKey, antigravityURL())
-			if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+			var next string
+			if raw != "" && util.HasJSONCComments(raw) {
+				var err error
+				next, err = util.SetJSONCTopLevelValue(raw, antigravityIDEEndpointKey, antigravityURL())
+				if err != nil {
+					if adopted {
+						_ = os.Remove(antigravityIDEStateFile())
+					}
+					return false, err
+				}
+			} else {
+				cfg.Set(antigravityIDEEndpointKey, antigravityURL())
+				next = util.StringifyJSON(cfg)
+			}
+			if err := util.WriteFile(path, next); err != nil {
 				if adopted {
 					_ = os.Remove(antigravityIDEStateFile())
 				}

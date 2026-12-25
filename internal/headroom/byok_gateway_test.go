@@ -1153,3 +1153,30 @@ func TestGetBYOKTransportInvalidatesOnFactoryChange(t *testing.T) {
 		t.Fatalf("second getBYOKTransport() returned stale transport instead of t2")
 	}
 }
+
+func TestEnsureBYOKGatewayIfNeeded(t *testing.T) {
+	origCheck, origLive, origStart := byokAutostartCheck, byokAutostartLive, byokAutostartStart
+	t.Cleanup(func() {
+		byokAutostartCheck, byokAutostartLive, byokAutostartStart = origCheck, origLive, origStart
+	})
+	starts := 0
+	byokAutostartStart = func() error { starts++; return nil }
+
+	byokAutostartCheck = func() bool { return false }
+	byokAutostartLive = func() bool { return false }
+	if err := ensureBYOKGatewayIfNeeded(); err != nil || starts != 0 {
+		t.Fatalf("unconfigured: err=%v starts=%d, want nil, 0", err, starts)
+	}
+
+	byokAutostartCheck = func() bool { return true }
+	byokAutostartLive = func() bool { return true }
+	if err := ensureBYOKGatewayIfNeeded(); err != nil || starts != 0 {
+		t.Fatalf("already live: err=%v starts=%d, want nil, 0", err, starts)
+	}
+
+	byokAutostartCheck = func() bool { return true }
+	byokAutostartLive = func() bool { return false }
+	if err := ensureBYOKGatewayIfNeeded(); err != nil || starts != 1 {
+		t.Fatalf("needs start: err=%v starts=%d, want nil, 1", err, starts)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
@@ -44,6 +45,7 @@ var copilotProxyLiveProbe = copilotProxyLiveZ
 
 var copilotVSCodeWired = agents.CopilotVSCodeProxyWired
 var acquireCopilotLifecycleLock = AcquireProxyLifecycleLock
+var removeCopilotVSCodeProxy = agents.RemoveCopilotVSCodeProxy
 
 // EnsureCopilotProxyUp starts Headroom's OAuth-aware VS Code wrapper when needed.
 // It fails open because session hooks must not block Copilot startup.
@@ -60,7 +62,14 @@ func EnsureCopilotProxyUp() {
 	if !copilotVSCodeWired() {
 		return
 	}
-	util.WithQuiet(func() { _ = StartCopilotProxy() })
+	var startErr error
+	util.WithQuiet(func() { startErr = StartCopilotProxy() })
+	if startErr != nil {
+		msg := strings.ToLower(startErr.Error())
+		if strings.Contains(msg, "copilot-auth login") || strings.Contains(msg, "bearer token") {
+			_, _ = removeCopilotVSCodeProxy()
+		}
+	}
 }
 
 func headroomChildEnvWithDefaults() []string {

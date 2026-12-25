@@ -939,6 +939,24 @@ func StopBYOKGateway() error {
 	return fmt.Errorf("BYOK gateway did not stop (pid %d)", record.PID)
 }
 
+// BYOKGatewayRunning reports whether the local BYOK gateway responds on /livez.
+func BYOKGatewayRunning() bool {
+	return byokGatewayLive()
+}
+
+var (
+	byokAutostartCheck = BYOKRoutesConfigured
+	byokAutostartLive  = byokGatewayLive
+	byokAutostartStart = StartBYOKGateway
+)
+
+func ensureBYOKGatewayIfNeeded() error {
+	if !byokAutostartCheck() || byokAutostartLive() {
+		return nil
+	}
+	return byokAutostartStart()
+}
+
 func byokGatewayLive() bool {
 	client := &http.Client{Timeout: 300 * time.Millisecond}
 	response, err := client.Get(BYOKGatewayURL() + "/livez")

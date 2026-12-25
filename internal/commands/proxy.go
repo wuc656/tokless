@@ -280,44 +280,63 @@ func RunProxyUp(opts InitOptions) int {
 		wasWired := agents.GrokProxyWired()
 		changed, _, configureErr := agents.ConfigureGrokProxyChecked()
 		if configureErr != nil {
-			util.L.Err("grok: configure failed: " + configureErr.Error())
-			if sharedStarted {
-				logProxyRollbackError("proxy rollback", stopProxy())
+			if opts.Agents == nil {
+				util.L.Warn("grok: skipped (configure failed: " + configureErr.Error() + ")")
+				grokSelected = false
+			} else {
+				util.L.Err("grok: configure failed: " + configureErr.Error())
+				if sharedStarted {
+					logProxyRollbackError("proxy rollback", stopProxy())
+				}
+				logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+				return 1
 			}
-			logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
-			return 1
-		}
-		if !changed && !wasWired && !agents.GrokProxyWired() {
+		} else if !changed && !wasWired && !agents.GrokProxyWired() {
 			if agents.DetectProxy("grok").State != agents.ProxyStateUnconfigured {
-				util.L.Err("grok: not wired (differing existing config value, or write failed)")
-				if sharedStarted {
-					logProxyRollbackError("proxy rollback", stopProxy())
+				if opts.Agents == nil {
+					util.L.Warn("grok: skipped (differing existing config value, or write failed)")
+					grokSelected = false
+				} else {
+					util.L.Err("grok: not wired (differing existing config value, or write failed)")
+					if sharedStarted {
+						logProxyRollbackError("proxy rollback", stopProxy())
+					}
+					logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+					return 1
 				}
-				logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
-				return 1
 			}
 		}
-		grokConfigured = !wasWired && agents.GrokProxyWired()
-		if agents.GrokOAuthProxyWired() {
-			if err := startGrokProxy(); err != nil {
-				util.L.Err("grok OAuth proxy: " + err.Error())
-				if !grokRunningBefore && grokProxyOwned() {
-					if stopErr := stopGrokProxy(); stopErr != nil {
-						util.L.Sub("grok proxy rollback failed: " + stopErr.Error())
+		if grokSelected {
+			grokConfigured = !wasWired && agents.GrokProxyWired()
+			if agents.GrokOAuthProxyWired() {
+				if err := startGrokProxy(); err != nil {
+					if !grokRunningBefore && grokProxyOwned() {
+						if stopErr := stopGrokProxy(); stopErr != nil {
+							util.L.Sub("grok proxy rollback failed: " + stopErr.Error())
+						}
 					}
-				}
-				if grokConfigured {
-					if !agents.RemoveGrokProxy() {
-						util.L.Sub("agent rollback failed: grok")
+					if grokConfigured {
+						if !agents.RemoveGrokProxy() {
+							util.L.Sub("agent rollback failed: grok")
+						}
 					}
+					if opts.Agents == nil || len(selectedAgents) > 1 {
+						grokConfigured = false
+						grokStarted = false
+						grokSelected = false
+						util.L.Warn("grok OAuth proxy skipped (" + err.Error() + ") — other agents remain active")
+					} else {
+						util.L.Err("grok OAuth proxy: " + err.Error())
+						if sharedStarted {
+							logProxyRollbackError("proxy rollback", stopProxy())
+						}
+						logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+						return 1
+					}
+				} else {
+					grokStarted = !grokRunningBefore
 				}
-				if sharedStarted {
-					logProxyRollbackError("proxy rollback", stopProxy())
-				}
-				logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
-				return 1
 			}
-			grokStarted = !grokRunningBefore
 		}
 	}
 	for _, id := range headroomAgents {
@@ -349,6 +368,10 @@ func RunProxyUp(opts InitOptions) int {
 			}
 		default:
 			if agentsBefore[id] {
+				continue
+			}
+			if opts.Agents == nil {
+				util.L.Warn(id + ": skipped (differing existing config value, or write failed)")
 				continue
 			}
 			util.L.Err(id + ": not wired (differing existing config value, or write failed)")

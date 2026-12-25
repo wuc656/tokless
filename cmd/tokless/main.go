@@ -39,13 +39,28 @@ var ensureSessionBoot = headroompkg.EnsureProxyUp
 // synchronous PreToolUse hooks never stall waiting for Headroom health checks.
 var ensureSessionBootAsync = spawnProxyEnsureDetached
 
+func proxyStackHealthy(dial func(string) bool) bool {
+	if !dial(net.JoinHostPort("127.0.0.1", strconv.Itoa(headroompkg.ProxyPort()))) {
+		return false
+	}
+	if headroompkg.BYOKRoutesConfigured() && !dial(net.JoinHostPort("127.0.0.1", strconv.Itoa(util.BYOKGatewayPort()))) {
+		return false
+	}
+	return true
+}
+
 func spawnProxyEnsureDetached() {
 	if !util.ProxyRoutingEnabled() || util.IsRunningInTest() {
 		return
 	}
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(headroompkg.ProxyPort()))
-	if conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond); err == nil {
+	if proxyStackHealthy(func(addr string) bool {
+		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+		if err != nil {
+			return false
+		}
 		_ = conn.Close()
+		return true
+	}) {
 		return
 	}
 	exe, err := os.Executable()
@@ -398,12 +413,14 @@ func run() int {
 	}
 	ensureProcessPath()
 	if len(os.Args) >= 3 && os.Args[1] == "run-mcp" {
+		util.SetLogStderr(true)
 		return commands.RunMcp(os.Args[2:])
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "rtk-rewrite" {
 		return commands.RunRtkRewrite()
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "rtk-hook" {
+		util.SetLogStderr(true)
 		if os.Getenv("TOKLESS_DOCTOR_PROBE") != "1" && util.ProxyRoutingEnabled() {
 			ensureSessionBootAsync()
 		}
@@ -427,6 +444,7 @@ func run() int {
 		}
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "agy-hook" && os.Args[2] == "codegraph-index" {
+		util.SetLogStderr(true)
 		if os.Getenv("TOKLESS_DOCTOR_PROBE") != "1" && util.ProxyRoutingEnabled() {
 			ensureSessionBoot()
 		}

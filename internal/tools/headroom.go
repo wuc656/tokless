@@ -3,6 +3,7 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/core"
@@ -12,6 +13,17 @@ import (
 
 var setProxyRoutingEnabled = util.SetProxyRoutingEnabled
 var acquireProxyLifecycleLock = headroompkg.AcquireProxyLifecycleLock
+var checkCopilotVSCodeDaemon = func() bool { return !isTest() }
+var startCopilotProxyInWire = headroompkg.StartCopilotProxy
+var copilotProxyRunningInWire = headroompkg.CopilotProxyRunning
+
+func isCopilotAuthMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "copilot-auth login") || strings.Contains(msg, "bearer token")
+}
 
 // headroomWired reports agents with an applicable config that tokless can wire.
 func headroomWired(id string) bool {
@@ -118,6 +130,19 @@ func headroomWire(agent string) core.AgentFn {
 		if !util.ProxyRoutingPreferenceSet() {
 			if err := setProxyRoutingEnabled(true); err != nil {
 				return false, errors.Join(fmt.Errorf("headroom proxy preference: %w", err), rollback())
+			}
+		}
+		if agent == "copilot" && checkCopilotVSCodeDaemon() && agents.CopilotVSCodeProxyWired() && !copilotProxyRunningInWire() {
+			if err := startCopilotProxyInWire(); err != nil {
+				if _, rmErr := agents.RemoveCopilotVSCodeProxy(); rmErr != nil {
+					util.L.Sub("copilot VS Code proxy rollback failed: " + rmErr.Error())
+				}
+				if isCopilotAuthMissing(err) {
+					util.L.Warn("copilot VS Code proxy skipped (not logged in) — run `headroom copilot-auth login` then `tokless proxy up`")
+				} else {
+					util.L.Warn("copilot VS Code proxy skipped (" + err.Error() + ")")
+				}
+				return true, nil
 			}
 		}
 		if !headroomVerify(agent) {

@@ -363,6 +363,35 @@ func TestRunCopilotCLISeparatesNativeAndBYOKModes(t *testing.T) {
 	}
 }
 
+func TestApplyCopilotHeadroomEnvDefaults(t *testing.T) {
+	env := map[string]string{
+		"openblas_num_threads": "4",
+		"HEADROOM_BEACON":      "on",
+	}
+	applyCopilotHeadroomEnvDefaults(env)
+	if env["openblas_num_threads"] != "4" {
+		t.Fatalf("lowercase override mutated: %v", env)
+	}
+	if _, dup := env["OPENBLAS_NUM_THREADS"]; dup {
+		t.Fatalf("duplicate uppercase OPENBLAS_NUM_THREADS added: %v", env)
+	}
+	if env["HEADROOM_BEACON"] != "on" {
+		t.Fatalf("HEADROOM_BEACON override lost: %v", env)
+	}
+	for k, want := range map[string]string{
+		"OMP_NUM_THREADS":                    "1",
+		"HEADROOM_UPDATE_CHECK":              "off",
+		"DO_NOT_TRACK":                       "1",
+		"HEADROOM_ML_STAGE_DEADLINE_SECONDS": "2",
+		"HEADROOM_COMPRESSION_DEADLINE_MS":   "4000",
+		"HEADROOM_DETECT_BACKEND":            "rust",
+	} {
+		if env[k] != want {
+			t.Fatalf("env[%s] = %q, want %q", k, env[k], want)
+		}
+	}
+}
+
 func TestConfigureCopilotProxyKeepsVSCodeWiringSeparate(t *testing.T) {
 	home := copilotTestHome(t)
 	path := copilotVSCodeSettingsFile()

@@ -330,7 +330,8 @@ func RunDoctor(offline, fix bool) int {
 
 	if fix && util.IsInteractive() {
 		repaired := false
-		if !proxyRunningNow && util.Confirm("Start proxy now?", false) {
+		byokStopped := headroompkg.BYOKRoutesConfigured() && !headroompkg.BYOKGatewayRunning()
+		if (!proxyRunningNow || byokStopped) && util.Confirm("Start proxy now?", false) {
 			RunProxyUp(InitOptions{})
 			repaired = true
 		}

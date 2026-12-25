@@ -259,6 +259,12 @@ func proxyDaemonEnv() []string {
 	if _, set := os.LookupEnv("HEADROOM_DETECT_BACKEND"); !set {
 		out = append(out, "HEADROOM_DETECT_BACKEND=rust")
 	}
+	if _, set := os.LookupEnv("OPENBLAS_NUM_THREADS"); !set {
+		out = append(out, "OPENBLAS_NUM_THREADS=1")
+	}
+	if _, set := os.LookupEnv("OMP_NUM_THREADS"); !set {
+		out = append(out, "OMP_NUM_THREADS=1")
+	}
 	out = append(out, "HEADROOM_MODEL_LIMITS="+headroomModelLimitsEnv(os.Getenv("HEADROOM_MODEL_LIMITS")))
 	out = append(out, headroomDarwinMallocEnv()...)
 	return out

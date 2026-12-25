@@ -2541,3 +2541,32 @@ func TestHeadroomChildEnvWithDefaults(t *testing.T) {
 		t.Fatalf("headroomChildEnvWithDefaults() must preserve user DO_NOT_TRACK: %#v", override)
 	}
 }
+
+func TestHeadroomThreadLimitDefaults(t *testing.T) {
+	unsetEnvForTest(t, "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")
+
+	for name, env := range map[string][]string{
+		"proxyDaemonEnv":               proxyDaemonEnv(),
+		"headroomChildEnvWithDefaults": headroomChildEnvWithDefaults(),
+	} {
+		for _, want := range []string{"OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1"} {
+			if !envHasEntry(env, want) {
+				t.Fatalf("%s() missing default %s", name, want)
+			}
+		}
+	}
+
+	t.Setenv("OPENBLAS_NUM_THREADS", "4")
+	t.Setenv("OMP_NUM_THREADS", "2")
+	for name, env := range map[string][]string{
+		"proxyDaemonEnv":               proxyDaemonEnv(),
+		"headroomChildEnvWithDefaults": headroomChildEnvWithDefaults(),
+	} {
+		if !envHasEntry(env, "OPENBLAS_NUM_THREADS=4") || envHasEntry(env, "OPENBLAS_NUM_THREADS=1") {
+			t.Fatalf("%s() must preserve user OPENBLAS_NUM_THREADS=4: %#v", name, env)
+		}
+		if !envHasEntry(env, "OMP_NUM_THREADS=2") || envHasEntry(env, "OMP_NUM_THREADS=1") {
+			t.Fatalf("%s() must preserve user OMP_NUM_THREADS=2: %#v", name, env)
+		}
+	}
+}

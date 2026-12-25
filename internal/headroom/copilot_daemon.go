@@ -71,6 +71,8 @@ func headroomChildEnvWithDefaults() []string {
 		{"DO_NOT_TRACK", "1"},
 		{"HEADROOM_ML_STAGE_DEADLINE_SECONDS", "2"},
 		{"HEADROOM_COMPRESSION_DEADLINE_MS", "4000"},
+		{"OPENBLAS_NUM_THREADS", "1"},
+		{"OMP_NUM_THREADS", "1"},
 	}
 	for _, kv := range defaults {
 		if _, ok := os.LookupEnv(kv[0]); !ok {

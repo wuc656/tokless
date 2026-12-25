@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/core"
@@ -183,6 +184,14 @@ var stopGrokProxy = headroompkg.StopGrokOAuthProxy
 var grokProxyOwned = headroompkg.GrokOAuthProxyOwned
 var grokProxyRunning = headroompkg.GrokOAuthProxyRunning
 var clearStaleGrokProxy = headroompkg.ClearStaleGrokProxyRecord
+
+func isCopilotAuthMissingErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "copilot-auth login") || strings.Contains(msg, "bearer token")
+}
 
 // RunProxyUp starts the headroom proxy daemon and points agents at it.
 func RunProxyUp(opts InitOptions) int {
@@ -383,12 +392,24 @@ func RunProxyUp(opts InitOptions) int {
 	}
 	if contains(headroomAgents, "copilot") && agents.CopilotVSCodeProxyWired() && !copilotProxyRunning() {
 		if err := startCopilotProxy(); err != nil {
-			util.L.Err("copilot VS Code proxy failed to start: " + err.Error())
-			rollback()
-			logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
-			return 1
+			if opts.Agents == nil || len(selectedAgents) > 1 {
+				if _, rmErr := agents.RemoveCopilotVSCodeProxy(); rmErr != nil {
+					util.L.Sub("copilot VS Code proxy rollback failed: " + rmErr.Error())
+				}
+				if isCopilotAuthMissingErr(err) {
+					util.L.Warn("copilot VS Code proxy skipped (not logged in) — run `headroom copilot-auth login` then `tokless proxy up`")
+				} else {
+					util.L.Warn("copilot VS Code proxy skipped (" + err.Error() + ") — other agents remain active")
+				}
+			} else {
+				util.L.Err("copilot VS Code proxy failed to start: " + err.Error())
+				rollback()
+				logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+				return 1
+			}
+		} else {
+			copilotStarted = true
 		}
-		copilotStarted = true
 	}
 	if len(headroomAgents) == 0 {
 		if grokSelected {

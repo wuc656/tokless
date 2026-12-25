@@ -972,3 +972,159 @@ func TestRunProxyStatusStillReportsManagedWiredAgent(t *testing.T) {
 		t.Fatalf("ready agent rendered a readiness annotation: %q", logs)
 	}
 }
+
+func setupCopilotVSCodeSandbox(t *testing.T) {
+	t.Helper()
+	extDir := filepath.Join(util.Home(), ".vscode", "extensions", "github.copilot-chat-0.25.0")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APPDATA", filepath.Join(util.Home(), "AppData", "Roaming"))
+	var settingsDir string
+	if util.IsWin {
+		settingsDir = filepath.Join(util.Home(), "AppData", "Roaming", "Code", "User")
+	} else {
+		settingsDir = filepath.Join(util.Home(), ".config", "Code", "User")
+	}
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunProxyUpSkipsCopilotAuthMissingInMultiAgentMode(t *testing.T) {
+	proxyCmdTestHome(t)
+	setupCopilotVSCodeSandbox(t)
+	t.Setenv("TOKLESS_COPILOT_PROXY_PORT", "18789")
+	t.Setenv("TOKLESS_COPILOT_CLI_PROXY_PORT", "18790")
+
+	running := false
+	stopped := false
+	oldRunning, oldStart, oldStop := proxyRunning, startProxy, stopProxy
+	oldCopilotRunning, oldStartCopilot := copilotProxyRunning, startCopilotProxy
+	proxyRunning = func() bool { return running }
+	startProxy = func() error { running = true; return nil }
+	stopProxy = func() error { stopped = true; running = false; return nil }
+	copilotProxyRunning = func() bool { return false }
+	startCopilotProxy = func() error {
+		return fmt.Errorf("missing bearer token — run `headroom copilot-auth login`")
+	}
+	t.Cleanup(func() {
+		proxyRunning, startProxy, stopProxy = oldRunning, oldStart, oldStop
+		copilotProxyRunning, startCopilotProxy = oldCopilotRunning, oldStartCopilot
+	})
+
+	var code int
+	logs, err := util.CaptureLogs(func() error {
+		code = RunProxyUp(InitOptions{Agents: []string{"codex", "copilot"}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 {
+		t.Fatalf("RunProxyUp exit code = %d, want 0; logs: %s", code, logs)
+	}
+	if stopped {
+		t.Fatalf("stopProxy was called on multi-agent copilot auth-missing error; logs: %s", logs)
+	}
+	if !agents.ProxyAgentWired("codex") {
+		t.Fatal("codex should remain wired after copilot auth-missing skip")
+	}
+	if agents.CopilotVSCodeProxyWired() {
+		t.Fatal("copilot VS Code proxy should be unwired after auth-missing skip")
+	}
+	if !strings.Contains(logs, "copilot VS Code proxy skipped (not logged in)") {
+		t.Fatalf("expected warning in logs, got: %q", logs)
+	}
+}
+
+func TestRunProxyUpRollsBackCopilotAuthMissingInSingleAgentMode(t *testing.T) {
+	proxyCmdTestHome(t)
+	setupCopilotVSCodeSandbox(t)
+	t.Setenv("TOKLESS_COPILOT_PROXY_PORT", "18789")
+	t.Setenv("TOKLESS_COPILOT_CLI_PROXY_PORT", "18790")
+
+	running := false
+	stopped := false
+	oldRunning, oldStart, oldStop := proxyRunning, startProxy, stopProxy
+	oldCopilotRunning, oldStartCopilot := copilotProxyRunning, startCopilotProxy
+	proxyRunning = func() bool { return running }
+	startProxy = func() error { running = true; return nil }
+	stopProxy = func() error { stopped = true; running = false; return nil }
+	copilotProxyRunning = func() bool { return false }
+	startCopilotProxy = func() error {
+		return fmt.Errorf("missing bearer token — run `headroom copilot-auth login`")
+	}
+	t.Cleanup(func() {
+		proxyRunning, startProxy, stopProxy = oldRunning, oldStart, oldStop
+		copilotProxyRunning, startCopilotProxy = oldCopilotRunning, oldStartCopilot
+	})
+
+	var code int
+	logs, err := util.CaptureLogs(func() error {
+		code = RunProxyUp(InitOptions{Agents: []string{"copilot"}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 1 {
+		t.Fatalf("RunProxyUp exit code = %d, want 1; logs: %s", code, logs)
+	}
+	if !stopped {
+		t.Fatalf("stopProxy should be called on single-agent copilot auth-missing error; logs: %s", logs)
+	}
+	if agents.CopilotVSCodeProxyWired() {
+		t.Fatal("copilot VS Code proxy should be unwired after rollback")
+	}
+}
+
+func TestRunProxyUpSkipsCopilotOtherErrorInMultiAgentMode(t *testing.T) {
+	proxyCmdTestHome(t)
+	setupCopilotVSCodeSandbox(t)
+	t.Setenv("TOKLESS_COPILOT_PROXY_PORT", "18789")
+	t.Setenv("TOKLESS_COPILOT_CLI_PROXY_PORT", "18790")
+
+	running := false
+	stopped := false
+	oldRunning, oldStart, oldStop := proxyRunning, startProxy, stopProxy
+	oldCopilotRunning, oldStartCopilot := copilotProxyRunning, startCopilotProxy
+	proxyRunning = func() bool { return running }
+	startProxy = func() error { running = true; return nil }
+	stopProxy = func() error { stopped = true; running = false; return nil }
+	copilotProxyRunning = func() bool { return false }
+	startCopilotProxy = func() error {
+		return fmt.Errorf("port 18789 bind failed")
+	}
+	t.Cleanup(func() {
+		proxyRunning, startProxy, stopProxy = oldRunning, oldStart, oldStop
+		copilotProxyRunning, startCopilotProxy = oldCopilotRunning, oldStartCopilot
+	})
+
+	var code int
+	logs, err := util.CaptureLogs(func() error {
+		code = RunProxyUp(InitOptions{Agents: []string{"codex", "copilot"}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 {
+		t.Fatalf("RunProxyUp exit code = %d, want 0; logs: %s", code, logs)
+	}
+	if stopped {
+		t.Fatalf("stopProxy was called on multi-agent copilot error; logs: %s", logs)
+	}
+	if !agents.ProxyAgentWired("codex") {
+		t.Fatal("codex should remain wired after copilot error skip")
+	}
+	if agents.CopilotVSCodeProxyWired() {
+		t.Fatal("copilot VS Code proxy should be unwired after error skip")
+	}
+	if !strings.Contains(logs, "copilot VS Code proxy skipped (port 18789 bind failed)") {
+		t.Fatalf("expected warning with error summary in logs, got: %q", logs)
+	}
+}

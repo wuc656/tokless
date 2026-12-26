@@ -44,6 +44,9 @@ func proxyStackHealthy(dial func(string) bool) bool {
 	if !dial(net.JoinHostPort("127.0.0.1", strconv.Itoa(headroompkg.ProxyPort()))) {
 		return false
 	}
+	if headroompkg.ProxyRuntimeOutdated() {
+		return false
+	}
 	if headroompkg.BYOKRoutesConfigured() && !dial(net.JoinHostPort("127.0.0.1", strconv.Itoa(util.BYOKGatewayPort()))) {
 		return false
 	}

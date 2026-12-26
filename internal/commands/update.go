@@ -63,6 +63,9 @@ func RunUpdate(opts InitOptions) int {
 			if err := restartOutdatedBYOKGateway(); err != nil {
 				util.L.Warn("BYOK gateway restart: " + err.Error())
 			}
+			if err := restartOutdatedProxy(); err != nil {
+				util.L.Warn("headroom proxy restart: " + err.Error())
+			}
 		}
 	}
 

@@ -172,6 +172,7 @@ func proxyAgentPresentImpl(id string) bool {
 var stopProxy = headroompkg.StopProxy
 var startProxy = headroompkg.StartProxy
 var restartOutdatedBYOKGateway = headroompkg.RestartOutdatedBYOKGateway
+var restartOutdatedProxy = headroompkg.RestartOutdatedProxy
 var enableProxyAutostart = headroompkg.EnableProxyAutostart
 var disableProxyAutostart = headroompkg.DisableProxyAutostart
 var proxyAutostartEnabled = headroompkg.ProxyAutostartEnabled

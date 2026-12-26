@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -130,9 +131,13 @@ func runRtkRewriteBinary(cmdLine string) (string, bool) {
 	return newCmd, changed
 }
 
+var rtkRewriteTimeout = 5 * time.Second
+
 func runRtkRewriteBinaryWithBin(cmdLine string) (string, bool, string) {
 	runRewrite := func(bin string) (string, bool, bool) {
-		cmd := exec.Command(bin, "rewrite", cmdLine)
+		ctx, cancel := context.WithTimeout(context.Background(), rtkRewriteTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "rewrite", cmdLine)
 		cmd.WaitDelay = time.Second
 		util.PrepareSysProcAttr(cmd, true)
 		var stdout bytes.Buffer

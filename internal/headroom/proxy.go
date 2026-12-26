@@ -1154,6 +1154,10 @@ func verifyIdentityWithRetry(pid int, bin string, args []string) (processIdentit
 	return processIdentityInfo{}, fmt.Errorf("headroom proxy identity could not be verified: %w", lastErr)
 }
 
+// ProxyRuntimeOutdated reports whether the persisted proxy runtime was recorded
+// by an older tokless version than the current binary.
+func ProxyRuntimeOutdated() bool { return proxyRuntimeOutdated() }
+
 // proxyRuntimeOutdated reports whether the persisted proxy runtime was recorded
 // by an older tokless version than the current binary.
 func proxyRuntimeOutdated() bool {

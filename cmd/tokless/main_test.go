@@ -216,3 +216,29 @@ func TestProxyStackHealthyChecksBYOKGatewayWhenConfigured(t *testing.T) {
 		t.Fatal("expected healthy when both main proxy and BYOK gateway are up")
 	}
 }
+
+func TestProxyStackHealthyChecksOutdatedRuntime(t *testing.T) {
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	oldVersion := util.Version
+	util.Version = "1.0.66"
+	t.Cleanup(func() { util.Version = oldVersion })
+
+	t.Setenv("TOKLESS_HEADROOM_PROXY_PORT", "18889")
+	mainAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(headroompkg.ProxyPort()))
+	dial := func(addr string) bool { return addr == mainAddr }
+
+	if err := util.SaveHeadroomProxyRuntime(util.ProxyRuntime{Port: 18889, ToklessVersion: "1.0.65"}); err != nil {
+		t.Fatal(err)
+	}
+	if proxyStackHealthy(dial) {
+		t.Fatal("expected unhealthy when proxy.runtime.json records an older tokless version")
+	}
+
+	if err := util.SaveHeadroomProxyRuntime(util.ProxyRuntime{Port: 18889, ToklessVersion: "1.0.66"}); err != nil {
+		t.Fatal(err)
+	}
+	if !proxyStackHealthy(dial) {
+		t.Fatal("expected healthy when proxy.runtime.json matches current tokless version")
+	}
+}

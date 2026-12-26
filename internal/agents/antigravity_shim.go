@@ -174,8 +174,46 @@ func renderAntigravityShim() string {
 }
 
 func antigravityShimApplicable() bool {
+	if util.IsWin {
+		// On Windows, do not rename agy.exe (breaks Cockpit Tools and self-updates);
+		// route via HKCU\Environment, ~/.gemini/.env, and IDE settings.json instead.
+		return false
+	}
 	bin := antigravityBinFile()
 	return bin != "" && (util.Exists(bin) || util.Exists(antigravityVendorBinFile()) || util.Exists(antigravityRealBinFile()))
+}
+
+// cleanupLegacyWindowsAntigravityShim restores any legacy Tokless agy.cmd /
+// agy.real.exe launcher back to agy.exe and removes its ownership state file.
+func cleanupLegacyWindowsAntigravityShim() bool {
+	bin, vendor, real := antigravityBinFile(), antigravityVendorBinFile(), antigravityRealBinFile()
+	_, owned := readAntigravityShimState()
+	raw, exists := util.ReadFileSafe(bin)
+	isLegacyShim := exists && looksLikeAntigravityShim(raw)
+	if !owned && !isLegacyShim {
+		return false
+	}
+	changed := false
+	if util.Exists(real) {
+		if util.Exists(vendor) {
+			if removeFileRetry(real) == nil {
+				changed = true
+			}
+		} else if removeAntigravityShimRename(real, vendor) == nil {
+			changed = true
+		}
+	}
+	if isLegacyShim {
+		if removeFileRetry(bin) == nil {
+			changed = true
+		}
+	}
+	if owned {
+		if removeFileRetry(antigravityShimStateFile()) == nil {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func antigravityShimCompatible() bool {
@@ -207,6 +245,9 @@ func antigravityShimCompatible() bool {
 }
 
 func installAntigravityShim() (bool, error) {
+	if util.IsWin {
+		return cleanupLegacyWindowsAntigravityShim(), nil
+	}
 	if !antigravityShimApplicable() {
 		return false, nil
 	}
@@ -324,7 +365,11 @@ func removeAntigravityShim() bool {
 				return false
 			}
 			if util.Exists(real) {
-				if util.Exists(vendor) || removeAntigravityShimRename(real, vendor) != nil {
+				if util.Exists(vendor) {
+					if removeFileRetry(real) != nil {
+						return false
+					}
+				} else if removeAntigravityShimRename(real, vendor) != nil {
 					return false
 				}
 			} else if !util.Exists(vendor) {
@@ -349,12 +394,11 @@ func removeAntigravityShim() bool {
 }
 
 func AntigravityShimWired() bool {
-	if _, owned := readAntigravityShimState(); !owned {
+	if util.IsWin {
 		return false
 	}
-	if util.IsWin {
-		raw, exists := util.ReadFileSafe(antigravityBinFile())
-		return exists && looksLikeAntigravityShim(raw) && raw == renderAntigravityShim()
+	if _, owned := readAntigravityShimState(); !owned {
+		return false
 	}
 	raw, _, err := readAntigravityLauncher(antigravityBinFile())
 	return err == nil && looksLikeAntigravityShim(raw) && raw == renderAntigravityShim()

@@ -45,6 +45,7 @@ func antigravityTestSettings(t *testing.T) string {
 }
 
 func TestAntigravityShimLifecycle(t *testing.T) {
+	skipOnWindows(t)
 	setTestHome(t)
 	bin := seedAntigravityBinary(t)
 	changed, err := installAntigravityShim()
@@ -64,6 +65,7 @@ func TestAntigravityShimLifecycle(t *testing.T) {
 }
 
 func TestAntigravityShimRefusesForeignWrapper(t *testing.T) {
+	skipOnWindows(t)
 	setTestHome(t)
 	foreign := "#!/bin/sh\nexec /vendor/agy \"$@\"\n"
 	target := seedAntigravityBinary(t)
@@ -84,6 +86,7 @@ func TestAntigravityShimRefusesForeignWrapper(t *testing.T) {
 }
 
 func TestAntigravityShimRefusesForeignRealStash(t *testing.T) {
+	skipOnWindows(t)
 	setTestHome(t)
 	seedAntigravityBinary(t)
 	if err := os.WriteFile(antigravityRealBinFile(), []byte("foreign-stash"), 0o755); err != nil {
@@ -99,6 +102,7 @@ func TestAntigravityShimRefusesForeignRealStash(t *testing.T) {
 }
 
 func TestAntigravityShimAdoptsUpgradedBinary(t *testing.T) {
+	skipOnWindows(t)
 	setTestHome(t)
 	bin := seedAntigravityBinary(t)
 	if _, err := installAntigravityShim(); err != nil {
@@ -117,6 +121,7 @@ func TestAntigravityShimAdoptsUpgradedBinary(t *testing.T) {
 }
 
 func TestAntigravityShimRefusesForeignRealOnUpgrade(t *testing.T) {
+	skipOnWindows(t)
 	setTestHome(t)
 	bin := seedAntigravityBinary(t)
 	if _, err := installAntigravityShim(); err != nil {
@@ -303,27 +308,24 @@ func TestAntigravityWindowsLegacyPercentUpgrades(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "agy.exe"), []byte("MZfake-agy"), 0o755); err != nil {
+	vendor := filepath.Join(dir, "agy.exe")
+	real := filepath.Join(dir, "agy.real.exe")
+	bin := antigravityBinFile()
+	if err := os.WriteFile(real, []byte("MZfake-agy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := installAntigravityShim(); err != nil || !changed {
-		t.Fatalf("install: changed=%v err=%v", changed, err)
-	}
-	bin := antigravityBinFile()
-	raw, _ := util.ReadFileSafe(bin)
-	// Legacy launchers wrote the REAL path raw; undo the %% escape for that line.
-	legacy := strings.ReplaceAll(raw, util.BatchEscape(antigravityRealBinFile()), antigravityRealBinFile())
-	if legacy == raw {
-		t.Fatal("REAL path has no % to exercise")
-	}
+	legacy := strings.ReplaceAll(renderAntigravityShim(), util.BatchEscape(real), real)
 	if err := os.WriteFile(bin, []byte(legacy), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := installAntigravityShim(); err != nil || !changed {
-		t.Fatalf("legacy launcher not upgraded: changed=%v err=%v", changed, err)
+	if err := util.WriteFile(antigravityShimStateFile(), `{"bin":"`+filepath.ToSlash(bin)+`","real":"`+filepath.ToSlash(real)+`","realDigest":"legacy"}`); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := util.ReadFileSafe(bin); got != renderAntigravityShim() {
-		t.Fatalf("launcher not rewritten: %s", got)
+	if changed, err := installAntigravityShim(); err != nil || !changed {
+		t.Fatalf("legacy cleanup: changed=%v err=%v", changed, err)
+	}
+	if !util.Exists(vendor) || util.Exists(bin) || util.Exists(real) || util.Exists(antigravityShimStateFile()) {
+		t.Fatal("legacy Windows shim was not restored to agy.exe and cleaned up")
 	}
 }
 
@@ -341,19 +343,32 @@ func TestAntigravityWindowsShimLifecycle(t *testing.T) {
 	if err := os.WriteFile(vendor, []byte("MZfake-agy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Windows must not rename agy.exe or install agy.cmd.
 	changed, err := installAntigravityShim()
-	if err != nil || !changed || !AntigravityShimWired() {
-		t.Fatalf("install: changed=%v wired=%v err=%v", changed, AntigravityShimWired(), err)
+	if err != nil || changed || AntigravityShimWired() {
+		t.Fatalf("install on Windows: changed=%v wired=%v err=%v", changed, AntigravityShimWired(), err)
 	}
-	if !util.Exists(filepath.Join(dir, "agy.cmd")) || !util.Exists(filepath.Join(dir, "agy.real.exe")) || util.Exists(vendor) {
-		t.Fatal("Windows launcher files incorrect")
+	if !util.Exists(vendor) || util.Exists(filepath.Join(dir, "agy.cmd")) || util.Exists(filepath.Join(dir, "agy.real.exe")) {
+		t.Fatal("Windows must leave agy.exe untouched")
 	}
-	if !removeAntigravityShim() {
-		t.Fatal("remove failed")
+	// Legacy agy.cmd + agy.real.exe coexisting with a newer agy.exe must be cleaned up cleanly.
+	real := filepath.Join(dir, "agy.real.exe")
+	cmdShim := filepath.Join(dir, "agy.cmd")
+	if err := os.WriteFile(real, []byte("MZold-agy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cmdShim, []byte(renderAntigravityShim()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(antigravityShimStateFile(), `{"bin":"`+filepath.ToSlash(cmdShim)+`","real":"`+filepath.ToSlash(real)+`","realDigest":"stale"}`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := installAntigravityShim(); err != nil || !changed {
+		t.Fatalf("legacy coexistence cleanup: changed=%v err=%v", changed, err)
 	}
 	raw, _ := os.ReadFile(vendor)
-	if string(raw) != "MZfake-agy" || util.Exists(filepath.Join(dir, "agy.cmd")) {
-		t.Fatal("Windows vendor binary not restored")
+	if string(raw) != "MZfake-agy" || util.Exists(cmdShim) || util.Exists(real) || util.Exists(antigravityShimStateFile()) {
+		t.Fatal("legacy Windows shim files not cleaned up while preserving newer agy.exe")
 	}
 }
 

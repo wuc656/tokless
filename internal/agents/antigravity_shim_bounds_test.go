@@ -42,10 +42,15 @@ func TestAntigravityWindowsShimRemoveRenameFailureRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	vendor := filepath.Join(dir, "agy.exe")
-	if err := os.WriteFile(vendor, []byte("MZfake-agy"), 0o755); err != nil {
+	real := filepath.Join(dir, "agy.real.exe")
+	cmdShim := filepath.Join(dir, "agy.cmd")
+	if err := os.WriteFile(real, []byte("MZfake-agy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installAntigravityShim(); err != nil {
+	if err := os.WriteFile(cmdShim, []byte(renderAntigravityShim()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(antigravityShimStateFile(), `{"bin":"`+filepath.ToSlash(cmdShim)+`","real":"`+filepath.ToSlash(real)+`","realDigest":"legacy"}`); err != nil {
 		t.Fatal(err)
 	}
 	origRename := removeAntigravityShimRename

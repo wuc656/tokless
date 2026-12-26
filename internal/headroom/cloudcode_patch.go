@@ -148,10 +148,27 @@ func applyAtomicReplacements(path, marker string, replacements []patchReplacemen
 }
 
 func patchCloudCodeGemini(path string) (bool, error) {
+	oldToolsBlock := []byte("        if not _decision.bypass_header_set and isinstance(tools_before, list) and tools_before:\n            try:\n                from headroom.proxy.tool_schema_compaction import compact_tools\n\n                compacted_payload, tools_modified, _, _ = compact_tools(\n                    {\"tools\": tools_before}\n                )\n                tools_after = compacted_payload.get(\"tools\", tools_before)\n                if tools_modified:\n                    request_payload[\"tools\"] = tools_after\n            except Exception:\n                tools_modified = False\n                tools_after = tools_before\n                logger.debug(\"Cloud Code tool schema compaction skipped\", exc_info=True)\n            if tools_modified:\n                try:\n                    _tool_tokens_before = tokenizer.count_text(\n                        json.dumps(tools_before, default=str)\n                    )\n                    _tool_tokens_after = tokenizer.count_text(\n                        json.dumps(tools_after, default=str)\n                    )\n                except Exception:\n                    logger.debug(\"Cloud Code tool token recount skipped\", exc_info=True)\n")
+	newToolsBlock := []byte("        if not _decision.bypass_header_set and isinstance(tools_before, list) and tools_before:\n            # _cc_tools_cache_v1\n            _tools_cache_key = None\n            _tools_cache = getattr(self, \"_cloudcode_tools_cache\", None)\n            if not isinstance(_tools_cache, dict):\n                _tools_cache = {}\n                setattr(self, \"_cloudcode_tools_cache\", _tools_cache)\n            try:\n                import copy as _cc_copy\n                import hashlib as _cc_hashlib\n\n                _tools_cache_key = _cc_hashlib.sha256(\n                    json.dumps(tools_before, sort_keys=True, default=str).encode(\"utf-8\")\n                ).hexdigest()\n            except Exception:\n                _tools_cache_key = None\n            _cached_tools = _tools_cache.get(_tools_cache_key) if _tools_cache_key is not None else None\n            if _cached_tools is not None:\n                tools_after, tools_modified, _tool_tokens_before, _tool_tokens_after = _cached_tools\n                if tools_modified:\n                    tools_after = _cc_copy.deepcopy(tools_after)\n                    request_payload[\"tools\"] = tools_after\n            else:\n                try:\n                    from headroom.proxy.tool_schema_compaction import compact_tools\n\n                    compacted_payload, tools_modified, _, _ = compact_tools(\n                        {\"tools\": tools_before}\n                    )\n                    tools_after = compacted_payload.get(\"tools\", tools_before)\n                    if tools_modified:\n                        request_payload[\"tools\"] = tools_after\n                except Exception:\n                    tools_modified = False\n                    tools_after = tools_before\n                    logger.debug(\"Cloud Code tool schema compaction skipped\", exc_info=True)\n                if tools_modified:\n                    try:\n                        _tool_tokens_before = tokenizer.count_text(\n                            json.dumps(tools_before, default=str)\n                        )\n                        _tool_tokens_after = tokenizer.count_text(\n                            json.dumps(tools_after, default=str)\n                        )\n                    except Exception:\n                        logger.debug(\"Cloud Code tool token recount skipped\", exc_info=True)\n                if _tools_cache_key is not None:\n                    if len(_tools_cache) >= 32:\n                        _tools_cache.pop(next(iter(_tools_cache)), None)\n                    _tools_cache[_tools_cache_key] = (\n                        _cc_copy.deepcopy(tools_after) if tools_modified else None,\n                        tools_modified,\n                        _tool_tokens_before,\n                        _tool_tokens_after,\n                    )\n")
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Contains(data, []byte("_cc_tools_cache_v1")) {
+		return false, nil
+	}
+	if bytes.Contains(data, []byte(cloudCodePatchMarker)) {
+		if bytes.Count(data, oldToolsBlock) != 1 {
+			return false, nil
+		}
+		return writePatchedFile(path, bytes.Replace(data, oldToolsBlock, newToolsBlock, 1))
+	}
+
 	return applyAtomicReplacements(path, cloudCodePatchMarker, []patchReplacement{
 		{[]byte("        contents = request_payload.get(\"contents\", [])\n        headers = dict(request.headers.items())\n"), []byte("        contents = request_payload.get(\"contents\", [])\n        tools_before = request_payload.get(\"tools\")\n        tools_after = tools_before\n        tools_modified = False\n        headers = dict(request.headers.items())\n")},
 		{[]byte("        if not messages:\n            original_tokens = 0\n        optimized_messages = messages\n"), []byte("        if not messages:\n            original_tokens = 0\n        _tool_tokens_before = 0\n        _tool_tokens_after = 0\n        optimized_messages = messages\n")},
-		{[]byte("            if not is_antigravity:\n                if optimized_system:\n                    request_payload[\"systemInstruction\"] = optimized_system\n                elif \"systemInstruction\" in request_payload:\n                    del request_payload[\"systemInstruction\"]\n\n        tokens_saved = original_tokens - optimized_tokens\n        optimization_latency = (time.time() - start_time) * 1000\n        base_url = self._resolve_cloudcode_base_url(is_antigravity)\n"), []byte("            if optimized_system:\n                request_payload[\"systemInstruction\"] = optimized_system\n\n        if not _decision.bypass_header_set and isinstance(tools_before, list) and tools_before:\n            try:\n                from headroom.proxy.tool_schema_compaction import compact_tools\n\n                compacted_payload, tools_modified, _, _ = compact_tools(\n                    {\"tools\": tools_before}\n                )\n                tools_after = compacted_payload.get(\"tools\", tools_before)\n                if tools_modified:\n                    request_payload[\"tools\"] = tools_after\n            except Exception:\n                tools_modified = False\n                tools_after = tools_before\n                logger.debug(\"Cloud Code tool schema compaction skipped\", exc_info=True)\n            if tools_modified:\n                try:\n                    _tool_tokens_before = tokenizer.count_text(\n                        json.dumps(tools_before, default=str)\n                    )\n                    _tool_tokens_after = tokenizer.count_text(\n                        json.dumps(tools_after, default=str)\n                    )\n                except Exception:\n                    logger.debug(\"Cloud Code tool token recount skipped\", exc_info=True)\n\n        if 0 < _tool_tokens_after < _tool_tokens_before:\n            original_tokens += _tool_tokens_before\n            optimized_tokens += _tool_tokens_after\n            transforms_applied.append(\"gemini:tool_schema_compaction\")\n        tokens_saved = max(0, original_tokens - optimized_tokens)\n        optimization_latency = (time.time() - start_time) * 1000\n        base_url = self._resolve_cloudcode_base_url(is_antigravity)\n")},
+		{[]byte("            if not is_antigravity:\n                if optimized_system:\n                    request_payload[\"systemInstruction\"] = optimized_system\n                elif \"systemInstruction\" in request_payload:\n                    del request_payload[\"systemInstruction\"]\n\n        tokens_saved = original_tokens - optimized_tokens\n        optimization_latency = (time.time() - start_time) * 1000\n        base_url = self._resolve_cloudcode_base_url(is_antigravity)\n"), []byte("            if optimized_system:\n                request_payload[\"systemInstruction\"] = optimized_system\n\n" + string(newToolsBlock) + "\n        if 0 < _tool_tokens_after < _tool_tokens_before:\n            original_tokens += _tool_tokens_before\n            optimized_tokens += _tool_tokens_after\n            transforms_applied.append(\"gemini:tool_schema_compaction\")\n        tokens_saved = max(0, original_tokens - optimized_tokens)\n        optimization_latency = (time.time() - start_time) * 1000\n        base_url = self._resolve_cloudcode_base_url(is_antigravity)\n")},
 	})
 }
 
@@ -347,7 +364,7 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) && bytes.Contains(data, []byte("_fr_correlated_v3")) {
+	if bytes.Contains(data, []byte(cloudCodeGeminiFRLosslessMarker)) && bytes.Contains(data, []byte("_fr_correlated_v4")) {
 		return false, nil
 	}
 
@@ -356,7 +373,7 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
         if _decision.should_compress and isinstance(contents, list):
             try:
                 # _fr_smart_crush_v1
-                # _fr_correlated_v3
+                # _fr_correlated_v4
                 from headroom.transforms.lossless_compaction import compact_lossless
 
                 try:
@@ -519,7 +536,10 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
                         _frozen_content_idx = len(_target_contents)
 
                 _fr_last_seen: dict[tuple[str, str], tuple[int, int]] = {}
+                _fr_ser_by_pos: dict[tuple[int, int], str] = {}
                 for _c_idx, _c_entry in enumerate(_target_contents):
+                    if _c_idx < _frozen_content_idx:
+                        continue
                     if not isinstance(_c_entry, dict):
                         continue
                     _c_parts = _c_entry.get("parts")
@@ -534,18 +554,21 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
                                 _ser = json.dumps(_fr["response"], sort_keys=True, default=str)
                                 if 240 <= len(_ser) <= 100_000:
                                     _fr_last_seen[(str(_fr.get("name", "")), _ser)] = (_c_idx, _p_idx)
+                                    _fr_ser_by_pos[(_c_idx, _p_idx)] = _ser
                             except Exception:
                                 pass
 
                 for _c_idx, _c_entry in enumerate(_target_contents):
                     if _fr_budget <= 0 or time.monotonic() > _fr_deadline:
                         break
+                    if _c_idx < _frozen_content_idx:
+                        continue
                     if not isinstance(_c_entry, dict):
                         continue
                     _c_parts = _c_entry.get("parts")
                     if not isinstance(_c_parts, list):
                         continue
-                    _allow_lossy = (_c_idx >= _frozen_content_idx) and (_c_idx < len(_target_contents) - 4)
+                    _allow_lossy = _c_idx < len(_target_contents) - 4
                     for _p_idx, _c_part in enumerate(_c_parts):
                         if not isinstance(_c_part, dict):
                             continue
@@ -555,14 +578,12 @@ func patchCloudCodeGeminiFRLossless(path string) (bool, error) {
                             _fr_name = str(_fr.get("name", ""))
                             _dup_elided = False
                             if _result_lossy:
-                                try:
-                                    _ser = json.dumps(_fr["response"], sort_keys=True, default=str)
+                                _ser = _fr_ser_by_pos.get((_c_idx, _p_idx))
+                                if _ser is not None:
                                     _last = _fr_last_seen.get((_fr_name, _ser))
                                     if _last is not None and _last[0] > _c_idx:
                                         _fr["response"] = _elide_dup_fr(_fr["response"])
                                         _dup_elided = True
-                                except Exception:
-                                    pass
                             if not _dup_elided:
                                 _fr["response"] = _walk_fr(_fr["response"], _result_lossy, _fr_name)
                 if _fr_leaves > 0:
@@ -713,7 +734,7 @@ func CloudCodePatchReport() (applied, total int, missing []string) {
 	}{
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "proxy", "handlers", "gemini.py"),
-			markers:  []string{cloudCodePatchMarker, cloudCodeGeminiRoutingMarker, cloudCodeGeminiNonStreamMarker, "_fr_correlated_v3"},
+			markers:  []string{cloudCodePatchMarker, cloudCodeGeminiRoutingMarker, cloudCodeGeminiNonStreamMarker, "_fr_correlated_v4"},
 		},
 		{
 			patterns: cloudCodePatchRootsInDirs(dirs, "headroom", "providers", "route_specs.py"),

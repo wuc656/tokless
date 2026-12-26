@@ -673,7 +673,7 @@ func TestCloudCodePatchStatusIgnoresShadowedGlobalUVCopy(t *testing.T) {
 	// Managed Tokless Headroom install with all 11 patch markers.
 	managedSite := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", siteRel)
 	for rel, content := range map[string]string{
-		filepath.Join("headroom", "proxy", "handlers", "gemini.py"):       cloudCodePatchMarker + "\n" + cloudCodeGeminiRoutingMarker + "\n" + cloudCodeGeminiNonStreamMarker + "\n_fr_correlated_v3\n",
+		filepath.Join("headroom", "proxy", "handlers", "gemini.py"):       cloudCodePatchMarker + "\n" + cloudCodeGeminiRoutingMarker + "\n" + cloudCodeGeminiNonStreamMarker + "\n_fr_correlated_v4\n",
 		filepath.Join("headroom", "providers", "route_specs.py"):          cloudCodeRouteSpecsMarker + "\n",
 		filepath.Join("headroom", "providers", "cloudcode", "runtime.py"): cloudCodeRuntimePatchMarker + "\n",
 		filepath.Join("headroom", "providers", "proxy_routes.py"):         cloudCodeRoutesPatchMarker + "\n",
@@ -744,7 +744,7 @@ func TestPatchCloudCodeGeminiFRLosslessDeadlineAndUpgrade(t *testing.T) {
 		}
 	}
 
-	if err := os.WriteFile(path, []byte(strings.Replace(s, "_fr_correlated_v3", "_fr_token_rank_v2", 1)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Replace(s, "_fr_correlated_v4", "_fr_token_rank_v2", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := patchCloudCodeGeminiFRLossless(path); err != nil || !changed {

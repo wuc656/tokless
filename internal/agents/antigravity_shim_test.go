@@ -517,15 +517,15 @@ func TestInstallAntigravityShimAdoptsOrphanedToklessShim(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("installAntigravityShim() = (%v, %v), want (true, nil)", changed, err)
 	}
-	if _, owned := readAntigravityShimState(); !owned {
-		t.Fatal("expected antigravity-cli-proxy.json ownership to be recorded")
+	if _, owned := readAntigravityShimState(); owned {
+		t.Fatal("expected antigravity-cli-proxy.json ownership to be removed on Windows")
 	}
-	if util.Exists(filepath.Join(binDir, "agy.exe")) {
-		t.Fatal("expected agy.exe vendor binary to be stashed into agy.real.exe")
+	if util.Exists(filepath.Join(binDir, "agy.cmd")) || util.Exists(filepath.Join(binDir, "agy.real.exe")) {
+		t.Fatal("expected orphaned agy.cmd and agy.real.exe to be removed on Windows")
 	}
-	gotReal, err := os.ReadFile(filepath.Join(binDir, "agy.real.exe"))
-	if err != nil || string(gotReal) != "new-vendor" {
-		t.Fatalf("agy.real.exe = %q (%v), want new-vendor", string(gotReal), err)
+	gotVendor, err := os.ReadFile(filepath.Join(binDir, "agy.exe"))
+	if err != nil || string(gotVendor) != "new-vendor" {
+		t.Fatalf("agy.exe = %q (%v), want new-vendor", string(gotVendor), err)
 	}
 }
 

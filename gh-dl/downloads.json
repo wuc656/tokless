@@ -3,16 +3,16 @@
   "owner": "wuc656",
   "repo": "tokless",
   "visibility": "public",
-  "generatedAt": "2027-01-01T14:00:03.483Z",
+  "generatedAt": "2027-01-01T20:09:06.899Z",
   "stats": {
     "total": 659,
-    "day": 10,
-    "week": 60,
+    "day": 0,
+    "week": 43,
     "month": 78
   },
   "partial": {
     "day": false,
-    "week": true,
+    "week": false,
     "month": true
   },
   "snapshots": {
@@ -220,6 +220,10 @@
       },
       {
         "at": "2027-01-01T14:00:03.483Z",
+        "total": 659
+      },
+      {
+        "at": "2027-01-01T20:09:06.899Z",
         "total": 659
       }
     ]
